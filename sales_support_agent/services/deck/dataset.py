@@ -233,9 +233,10 @@ def _build_target_snapshot_text(
             "Use this deck to compare the PDP and offer against page-one leaders while the market benchmark is refined."
         )
     if amazon_status == "present" or comparison_mode == "existing_seller":
-        from sales_support_agent.services.deck.amazon_presence import listing_plan_text
-
-        return listing_plan_text(brand_name, amazon_listings or ())
+        return (
+            f"{brand_name} is already on Amazon. The sections below use the confirmed listings "
+            "rather than repeating the summary."
+        )
     site_line = (
         f"{_brand_product_reference(brand_name)} is described from its own site. "
         "This deck does not show a category benchmark unless a competitor export supplies one."
@@ -364,15 +365,21 @@ def _build_plan_summary(offer_cards: list[dict[str, str]], channels: list[str], 
     if "tiktok_shop" in channels:
         services.append("package the TikTok Shop offer and creative")
     return "Phase 1: " + "; ".join(services[:3]) + ". Phase 2: launch the first measurement sprint and tune against live market response."
-def render_dtc_channel_plan(brand_name: str, description: str = "") -> str:
+def render_dtc_channel_plan(
+    brand_name: str,
+    description: str = "",
+    *,
+    product_names: list[str] | None = None,
+) -> str:
     """Amazon entry plan for a store with no market export. No invented metrics."""
 
+    del description
     brand = str(brand_name or "").strip() or "this brand"
-    story = " ".join(str(description or "").split())
-    if story:
-        positioning = story[:700]
+    names = [str(name).strip() for name in (product_names or []) if str(name).strip()]
+    if names:
+        positioning = "Named products on the site: " + ", ".join(names[:6]) + "."
     else:
-        positioning = "The store page did not expose a product description, so this plan does not guess one."
+        positioning = "Product names are quoted from the brand's product pages in the brand section."
     return (
         '<section class="slide" data-screen-label="04 Channel plan">'
         '<header class="slide-head"><div class="heading-stack">'
@@ -1402,9 +1409,10 @@ def _build_target_opportunities(
     if search_insights.get("title_hits"):
         strengths.append("The title already captures some high-intent search terms: " + ", ".join(search_insights["title_hits"][:3]) + ".")
     if amazon_status == "present" or comparison_mode == "existing_seller":
-        from sales_support_agent.services.deck.amazon_presence import listing_plan_text
-
-        strengths.insert(0, listing_plan_text(brand_name, amazon_listings or ()))
+        # The executive summary already states the live-listing plan. Repeating
+        # that paragraph in the findings strip is the same block twice.
+        if not any("already sells on Amazon" in item for item in strengths):
+            strengths.append("The live listings are the starting point for the launch page and the measurement setup.")
     if comparison_mode == "live_unmatched":
         gaps.append("The live Amazon target was not matched in the current niche export, so the benchmark column uses the top page-one competitor while direct target data fills identity, BSR, rating, and review signals where available.")
     elif comparison_mode == "concept_only":

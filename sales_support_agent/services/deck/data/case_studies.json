@@ -11,6 +11,7 @@
       "campaign_volume": "",
       "ad_results": "Margins preserved",
       "url": "https://anatainc.com/case-studies/serovital",
+      "audience": "consumer",
       "published": true
     },
     {
@@ -23,6 +24,7 @@
       "campaign_volume": "49 Sponsored Products campaigns launched",
       "ad_results": "Ad clicks up 11x",
       "url": "https://anatainc.com/case-studies/ocean-rx",
+      "audience": "consumer",
       "published": true
     },
     {
@@ -35,6 +37,7 @@
       "campaign_volume": "",
       "ad_results": "TACoS 14%",
       "url": "https://anatainc.com/case-studies/sonrei",
+      "audience": "consumer",
       "published": true
     },
     {
@@ -47,6 +50,7 @@
       "campaign_volume": "",
       "ad_results": "61% more search terms converting",
       "url": "https://anatainc.com/case-studies/shadyvue",
+      "audience": "consumer",
       "published": true
     },
     {
@@ -59,6 +63,7 @@
       "campaign_volume": "",
       "ad_results": "+502% Amazon revenue, year over year",
       "url": "https://anatainc.com/case-studies/velrose-lingerie",
+      "audience": "consumer",
       "published": true
     },
     {
@@ -71,6 +76,7 @@
       "campaign_volume": "",
       "ad_results": "+157% Amazon units ordered, year over year",
       "url": "https://anatainc.com/case-studies/harvest-and-home",
+      "audience": "consumer",
       "published": true
     },
     {
@@ -83,6 +89,7 @@
       "campaign_volume": "99 Sponsored Products campaigns launched, 73 in one month",
       "ad_results": "",
       "url": "https://anatainc.com/case-studies/mybevi",
+      "audience": "consumer",
       "published": true
     },
     {
@@ -95,6 +102,7 @@
       "campaign_volume": "",
       "ad_results": "+120% monthly revenue after the cooler launch",
       "url": "https://anatainc.com/case-studies/waiu",
+      "audience": "consumer",
       "published": true
     }
   ]

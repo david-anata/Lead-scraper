@@ -143,9 +143,18 @@ _PRICE_CLAIM_RE = re.compile(
     re.IGNORECASE,
 )
 _META_CONTENT_RE = re.compile(
-    r'<meta\s+name="(?P<name>anata-scraped-support|anata-store-category)"\s+content="(?P<value>[^"]*)"',
+    r'<meta\s+name="(?P<name>anata-scraped-support|anata-store-category|anata-market-mode|anata-named-products|anata-product-image|anata-competitor-count|anata-keyword-count)"\s+content="(?P<value>[^"]*)"',
     re.IGNORECASE,
 )
+_IMAGE_PLACEHOLDER_RE = re.compile(
+    r"no image available|no product image available|no-product-image-available",
+    re.IGNORECASE,
+)
+_BLOCK_TAG_RE = re.compile(
+    r"<(?P<tag>p|li|h2|h3)\b[^>]*>(?P<body>.*?)</(?P=tag)>",
+    re.IGNORECASE | re.DOTALL,
+)
+_TAG_RE = re.compile(r"<[^>]+>")
 _EMPTY_METRIC_TOKENS = {
     "",
     "0",
@@ -230,7 +239,55 @@ def assess_deck_content(html: str, *, amazon_presence: str = "") -> list[str]:
 
     if asserts_amazon_absence(text) and str(amazon_presence or "") != "absent":
         findings.append("unconfirmed Amazon absence")
+    if _IMAGE_PLACEHOLDER_RE.search(text):
+        findings.append("image placeholder")
+    duplicate = _duplicate_block(text)
+    if duplicate:
+        findings.append("duplicate block")
+    meta = _meta_values(text)
+    if "anata-market-mode" in meta:
+        if _meta_count(meta, "anata-named-products") < 1:
+            findings.append("no named products")
+        if meta.get("anata-product-image", "").strip().lower() != "yes":
+            findings.append("no product image")
+        if _meta_count(meta, "anata-competitor-count") < 1:
+            findings.append("no competitor data")
+        if _meta_count(meta, "anata-keyword-count") < 1:
+            findings.append("no keyword data")
     return findings
+
+
+def _meta_count(meta: dict[str, str], name: str) -> int:
+    try:
+        return int(str(meta.get(name) or "0").strip() or "0")
+    except ValueError:
+        return 0
+
+
+_DIVIDER_BLOCK_RE = re.compile(
+    r'<div class="section-divider"[^>]*>.*?</ul>\s*</div>',
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def _duplicate_block(html: str) -> str:
+    """A substantial visible sentence or list item that appears more than once.
+
+    Section dividers may echo a slide caption. Those echoes are navigation,
+    not a second copy of the analysis.
+    """
+
+    visible = _STYLE_OR_SCRIPT_RE.sub(" ", html or "")
+    visible = _DIVIDER_BLOCK_RE.sub(" ", visible)
+    seen: dict[str, int] = {}
+    for match in _BLOCK_TAG_RE.finditer(visible):
+        text = re.sub(r"\s+", " ", _TAG_RE.sub(" ", match.group("body"))).strip().casefold()
+        if len(text) < 80:
+            continue
+        seen[text] = seen.get(text, 0) + 1
+        if seen[text] > 1:
+            return text[:80]
+    return ""
 
 
 def public_deck_block_reason(summary: Any) -> str:

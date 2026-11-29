@@ -372,6 +372,8 @@ class DeckUpgradeTests(unittest.TestCase):
         with session_scope(session_factory) as session:
             service = DeckGenerationService(_build_settings(), session, amazon_client=_FakeAmazonClient())
             service.product_research = _FakeProductResearch(source_type_website=True)
+            service.catalog_lookup = lambda _url: ()
+            service.market_lookup = lambda query, brand="": None
             result = service.generate_deck(
                 template_version="agency_v1",  # asserts v1 markup
                 target_product_input="https://oceanrx.com",

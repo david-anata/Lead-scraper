@@ -326,7 +326,7 @@ def _render_niche_summary_brand_row(
     image_html = (
         f"<img src='{html.escape(bucket['image_url'])}' alt='{html.escape(bucket['brand'])}' />"
         if bucket["image_url"]
-        else "<div class='image-fallback compact'>No image</div>"
+        else ""
     )
     listing_word = "listing" if bucket["listing_count"] == 1 else "listings"
     revenue_label = (
@@ -666,17 +666,16 @@ def _render_offering_tabs(
         f'{"".join(panes)}'
         '</section>'
     )
-def _render_hero_media(target: dict[str, Any], missing_image_asset: str) -> str:
+def _render_hero_media(target: dict[str, Any], missing_image_asset: str = "") -> str:
+    del missing_image_asset
     image_url = str(target.get("image_url", "") or "").strip()
-    if image_url:
-        return (
-            "<div class='hero-media'>"
-            f"<img src='{html.escape(image_url)}' alt='{html.escape(str(target.get('title', 'Target product')))}' />"
-            "</div>"
-        )
-    fallback_media = missing_image_asset if missing_image_asset else ""
-    label = "" if fallback_media else "<span class='image-fallback-label'>No product image available</span>"
-    return f"<div class='hero-media fallback'>{fallback_media}{label}</div>"
+    if not image_url:
+        return ""
+    return (
+        "<div class='hero-media'>"
+        f"<img src='{html.escape(image_url)}' alt='{html.escape(str(target.get('title', 'Target product')))}' />"
+        "</div>"
+    )
 def _product_to_gallery_item(product: XrayProduct) -> dict[str, str]:
     return {
         "title": product.title,
@@ -691,10 +690,10 @@ def _render_gallery_card(item: dict[str, Any]) -> str:
     rendering product photos at natural 2000px+ size — they were
     dwarfing the rest of the slide on the Conversion + PDP gallery."""
     image_url = str(item.get("image_url", "") or "").strip()
+    if not image_url:
+        return ""
     media = (
         f"<img src='{html.escape(image_url)}' alt='{html.escape(str(item.get('title', 'Listing image')))}' />"
-        if image_url
-        else "&nbsp;"
     )
     title = html.escape(_trim_text(str(item.get("title", "")), 40))
     subtitle = html.escape(str(item.get("subtitle", "")))
@@ -925,11 +924,12 @@ def _render_comparison_listing_cell(*, image_url: str, title: str, brand: str, e
     media = (
         f"<img src='{html.escape(image_url, quote=True)}' alt='{html.escape(title)}' />"
         if image_url
-        else (missing_image_asset if missing_image_asset else "<div class='image-fallback compact'>No image</div>")
+        else ""
     )
+    thumb = f"<div class='comparison-thumb'>{media}</div>" if media else ""
     return (
         f"<div class='comparison-listing{' is-target' if emphasized else ''}'>"
-        f"<div class='comparison-thumb'>{media}</div>"
+        f"{thumb}"
         f"<div><strong>{html.escape(title)}</strong><div class='muted'>{html.escape(brand)}</div></div>"
         "</div>"
     )
@@ -1003,30 +1003,23 @@ def render_visual_proof_panel(
         bs_brand = str(getattr(best_seller, "brand", "") or "Best seller").strip()
         bs_title = str(getattr(best_seller, "title", "") or "Best seller").strip()
 
-    def _media(url: str) -> str:
-        if url:
-            return f"<img src='{html.escape(url, quote=True)}' alt='{html.escape(target_title)}' />"
-        if missing_image_asset:
-            return missing_image_asset
-        return "<div class='image-fallback'>No image available</div>"
+    del missing_image_asset
 
-    # Pick the first concrete CRO recommendation and the first creative
-    # recommendation as the visual-proof captions. Skip generic ones that
-    # don't reference a specific element of the listing.
-    proof_lines: list[str] = []
-    for rec in cro_recommendations[:1]:
-        proof_lines.append(rec)
-    for rec in creative_recommendations[:1]:
-        proof_lines.append(rec)
-    caption_html = "".join(
-        f"<li>{html.escape(_trim_text(line, 220))}</li>" for line in proof_lines if line
-    )
+    def _media(url: str) -> str:
+        if not url:
+            return ""
+        return f"<img src='{html.escape(url, quote=True)}' alt='{html.escape(target_title)}' />"
+
+    # The recommendation cards on the same slide already list these lines.
+    del cro_recommendations, creative_recommendations
+    target_media = _media(target_image)
     benchmark_html = ""
-    if best_seller is not None:
+    benchmark_media = _media(bs_image) if best_seller is not None else ""
+    if best_seller is not None and benchmark_media:
         benchmark_html = (
             "<div class='visual-proof-arrow' aria-hidden='true'>→</div>"
             "<figure class='visual-proof-card visual-proof-benchmark'>"
-            f"<div class='visual-proof-thumb'>{_media(bs_image)}</div>"
+            f"<div class='visual-proof-thumb'>{benchmark_media}</div>"
             "<figcaption>"
             "<span class='eyebrow-subtle'>Best-seller benchmark</span>"
             f"<strong>{html.escape(_trim_text(bs_title, 48))}</strong>"
@@ -1035,25 +1028,27 @@ def render_visual_proof_panel(
             "</figure>"
         )
 
+    if not target_media and not benchmark_html:
+        return ""
+    target_figure = ""
+    if target_media:
+        target_figure = (
+            "<figure class='visual-proof-card visual-proof-target'>"
+            f"<div class='visual-proof-thumb'>{target_media}</div>"
+            "<figcaption>"
+            f"<span class='eyebrow-subtle'>{'Launch product' if launch_mode else 'Your listing today'}</span>"
+            f"<strong>{html.escape(_trim_text(target_title, 48))}</strong>"
+            f"<span class='muted'>{html.escape(target_brand)}</span>"
+            "</figcaption>"
+            "</figure>"
+        )
     return (
         "<div class='visual-proof-panel'>"
         "<div class='visual-proof-grid'>"
-        "<figure class='visual-proof-card visual-proof-target'>"
-        f"<div class='visual-proof-thumb'>{_media(target_image)}</div>"
-        "<figcaption>"
-        f"<span class='eyebrow-subtle'>{'Launch product' if launch_mode else 'Your listing today'}</span>"
-        f"<strong>{html.escape(_trim_text(target_title, 48))}</strong>"
-        f"<span class='muted'>{html.escape(target_brand)}</span>"
-        "</figcaption>"
-        "</figure>"
+        f"{target_figure}"
         f"{benchmark_html}"
         "</div>"
-        + (
-            f"<div class='visual-proof-caption'><strong>{'What the side-by-side shows:' if best_seller is not None else 'What to build:'}</strong><ul>{caption_html}</ul></div>"
-            if caption_html
-            else ""
-        )
-        + "</div>"
+        "</div>"
     )
 
 

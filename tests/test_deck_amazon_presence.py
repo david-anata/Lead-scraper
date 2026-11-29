@@ -251,6 +251,58 @@ class ContentGateAmazonTests(unittest.TestCase):
         self.assertEqual(assess_deck_content("<p>Xvive Audio already sells on Amazon.</p>", amazon_presence="present"), [])
 
 
+def _catalog_products():
+    from sales_support_agent.services.deck.catalog import CatalogProduct
+
+    return (
+        CatalogProduct(
+            name="Wireless transmitter",
+            url="https://example.test/products/transmitter",
+            image_url="https://cdn.example.test/transmitter.jpg",
+            price="$40.00",
+            description="A wireless transmitter sold on the brand site.",
+        ),
+    )
+
+
+def _launch_market(query: str):
+    from sales_support_agent.services.deck.market_evidence import LaunchMarket
+    from sales_support_agent.services.helium10 import XrayProduct
+
+    return LaunchMarket(
+        query=query or "wireless transmitter",
+        keywords=(query or "wireless transmitter",),
+        source="test",
+        competitors=(
+            XrayProduct(
+                display_order=1,
+                title="Page-one wireless transmitter",
+                asin="B0EXAMPLE1",
+                url="https://www.amazon.com/dp/B0EXAMPLE1",
+                image_url="https://cdn.example.test/competitor.jpg",
+                brand="Example Rival",
+                price=36.0,
+                price_label="$36.00",
+                revenue=None,
+                revenue_label="",
+                units_sold=None,
+                units_label="",
+                bsr=None,
+                bsr_label="",
+                rating=4.4,
+                rating_label="4.4",
+                review_count=120,
+                category="",
+                seller_country="",
+                size_tier="",
+                fulfillment="",
+                dimensions="",
+                weight="",
+            ),
+        ),
+    )
+
+
 def _hero(brand: str, title: str, description: str) -> EnrichedHeroProduct:
     return EnrichedHeroProduct(
         asin="",
@@ -287,6 +339,8 @@ class DeckAmazonStatusTests(unittest.TestCase):
             service = DeckGenerationService(_build_settings(), session)
             service.product_research.enrich_target_product = lambda _target: hero  # type: ignore[method-assign]
             service.amazon_lookup = lambda brand_name, domain="": presence  # type: ignore[method-assign]
+            service.catalog_lookup = lambda _url: _catalog_products()  # type: ignore[method-assign]
+            service.market_lookup = lambda query, brand="": _launch_market(query)  # type: ignore[method-assign]
             result = service.generate_deck(
                 target_product_input="https://xviveaudio.com",
                 include_recommended_plan=True,
@@ -327,6 +381,10 @@ class DeckAmazonStatusTests(unittest.TestCase):
         self.assertEqual(result.design_title, "Babaco Alarm Systems x anata strategy deck")
         self.assertIn("not an Amazon seller", html)
         self.assertTrue(result.content_gate_passed, result.content_gate_findings)
+        self.assertIn("offer-card featured", html)
+        self.assertIn(">DFY<", html)
+        self.assertNotIn("Start the free 14-day trial and connect Amazon", html)
+        self.assertNotIn("Anata Intelligence · Free 14-day trial", html)
 
     def test_unknown_presence_makes_no_amazon_claim(self) -> None:
         result, html = self._generate(_presence(UNKNOWN))

@@ -87,10 +87,37 @@ def _engagement_script() -> str:
         return ""
 
 
+_B2B_AUDIENCE_RE = re.compile(
+    r"\b(?:b2b|business-to-business|wholesale|industrial|fleet|cargo|logistics|freight|warehouse|oem)\b",
+    re.IGNORECASE,
+)
+
+
 @lru_cache(maxsize=1)
 def load_case_studies() -> tuple[dict[str, Any], ...]:
     data = json.loads(_CASE_STUDY_PATH.read_text(encoding="utf-8"))
     return tuple(dict(item) for item in data.get("case_studies", []))
+
+
+def brand_audience(*texts: str) -> str:
+    """Consumer unless the catalog language is business-to-business."""
+
+    blob = " ".join(str(text or "") for text in texts)
+    if _B2B_AUDIENCE_RE.search(blob):
+        return "b2b"
+    return "consumer"
+
+
+def case_studies_for_audience(audience: str) -> tuple[dict[str, Any], ...]:
+    """Published studies whose audience matches. Unlabeled studies count as consumer."""
+
+    wanted = "b2b" if str(audience or "").strip().lower() == "b2b" else "consumer"
+    matched = []
+    for study in load_case_studies():
+        study_audience = str(study.get("audience") or "consumer").strip().lower()
+        if study_audience == wanted:
+            matched.append(study)
+    return tuple(matched)
 
 
 def case_study_detail(study: dict[str, Any], *, include_trial: bool) -> str:
@@ -648,7 +675,21 @@ def _plan(payload: dict[str, Any], urls: dict[str, str]) -> str:
 
 def _proof(payload: dict[str, Any], urls: dict[str, str]) -> str:
     cards = []
-    for study in load_case_studies():
+    target = payload.get("target") or {}
+    audience = brand_audience(
+        str(target.get("store_category") or ""),
+        str(target.get("type") or ""),
+        str(target.get("description") or ""),
+        str(payload.get("category_label") or ""),
+    )
+    studies = case_studies_for_audience(audience)
+    if not studies:
+        body = (
+            "<p>Published case studies in this library are a different audience from this catalog, "
+            "so those results are left out.</p>"
+        )
+        return _slide(7, "proof", "Proof", "Brands that run on Anata", body, urls)
+    for study in studies:
         rows = "".join(
             f"<div class='fact'><dt>{label}</dt><dd>{_e(study.get(key))}</dd></div>"
             for label, key in (("Before", "before"), ("After", "after"), ("Campaign volume", "campaign_volume"), ("Ad results", "ad_results"))
@@ -674,6 +715,21 @@ def _proof(payload: dict[str, Any], urls: dict[str, str]) -> str:
 
 
 def _offer(payload: dict[str, Any], urls: dict[str, str]) -> str:
+    if _amazon_presence(payload) == "absent":
+        cards = [card for card in (payload.get("offer_cards") or []) if isinstance(card, dict)]
+        lead = next((card for card in cards if not _card_is_trial(card)), cards[0] if cards else {})
+        price = str(lead.get("price") or "")
+        price_html = (
+            f"<p class='price'>{_e(price)} <small>{_e(lead.get('price_label'))}</small></p>" if _present(price) else ""
+        )
+        body = (
+            "<div class='plan-card'><p class='eyebrow'>Recommended</p>"
+            f"<h3>{_e(lead.get('title') or 'DFY')}</h3>{price_html}"
+            f"<p>{_e(lead.get('description') or '')}</p>"
+            f"<a class='cta primary' href='{_e(urls['booking'])}' target='_blank' rel='noreferrer'>"
+            f"{_e(lead.get('cta_text') or 'Schedule kickoff')}</a></div>"
+        )
+        return _slide(8, "offer", "Offer and pricing", "Selected engagement", body, urls)
     included = _list(
         [
             "Anata Intelligence for 14 days, free. Card on file, cancel anytime.",
@@ -708,12 +764,28 @@ def _offer(payload: dict[str, Any], urls: dict[str, str]) -> str:
     return _slide(8, "offer", "Offer and pricing", "Start with the platform. Add people when you want them.", body, urls)
 
 
+def _card_is_trial(card: dict[str, Any]) -> bool:
+    blob = " ".join(str(card.get(key) or "") for key in ("title", "description", "price", "cta_text"))
+    return bool(re.search(r"\b(?:free\s+trial|14[-\s]?day|\$99)\b", blob, re.IGNORECASE))
+
+
 def _next(urls: dict[str, str], generated: date, *, launch_mode: bool = False, amazon_presence: str = "") -> str:
     follow_up = next_follow_up_date(generated)
     not_on_amazon = launch_mode and amazon_presence == "absent"
+    if not_on_amazon:
+        first = (
+            "<li><strong>Schedule kickoff</strong>"
+            "<p>DFY: align scope and schedule kickoff.</p>"
+            f"<a href='{_e(urls['booking'])}' target='_blank' rel='noreferrer'>Schedule kickoff</a></li>"
+        )
+    else:
+        first = (
+            "<li><strong>Sign up</strong><p>Start the free 14-day trial and connect Amazon.</p>"
+            f"<a href='{_e(urls['trial'])}' target='_blank' rel='noreferrer'>{TRIAL_LABEL}</a></li>"
+        )
     steps = (
         "<ol class='next'>"
-        f"<li><strong>Sign up</strong><p>{'Start the free 14-day trial. Amazon connects once the brand is live on the marketplace.' if not_on_amazon else 'Start the free 14-day trial and connect Amazon.'}</p><a href='{_e(urls['trial'])}' target='_blank' rel='noreferrer'>{TRIAL_LABEL}</a></li>"
+        f"{first}"
         f"<li><strong>Follow-up on {_e(follow_up.strftime('%A, %B %-d'))}</strong><p>We review this analysis and your first sync together.</p></li>"
         f"<li><strong>Book a call</strong><p>Prefer to talk first? Pick a time that works.</p><a href='{_e(urls['booking'])}' target='_blank' rel='noreferrer'>Book a call</a></li>"
         "</ol>"

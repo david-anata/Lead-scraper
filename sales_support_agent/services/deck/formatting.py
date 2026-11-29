@@ -58,7 +58,7 @@ DEFAULT_CUSTOM_OFFERS: tuple[dict[str, str], ...] = (
         "cta_text": "Schedule kickoff",
     },
     {
-        "title": "DYI",
+        "title": "DIY",
         "description": "Use the platform we use to manage your marketing and operations. Anata onboards your team, then you manage day-to-day execution yourself.",
         "price": "To confirm",
         "price_label": "Platform subscription",
@@ -686,7 +686,7 @@ def offer_payload_selects_custom_cards(offer_payload_json: str) -> bool:
 def offers_include_trial(cards: list[dict[str, Any]], *, custom_payload: bool) -> bool:
     """Whether the offer section should render the free-trial plan.
 
-    The built-in DFY/DYI pitch still includes the platform trial. A custom
+    The built-in DFY/DIY pitch still includes the platform trial. A custom
     payload includes it only when a selected card is a trial.
     """
     if any(_card_includes_trial(card) for card in cards):

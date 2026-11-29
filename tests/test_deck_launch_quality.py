@@ -1,0 +1,289 @@
+"""Quality gate, offer lead, numbering, placeholders, and stale follow-up dates."""
+
+from __future__ import annotations
+
+import re
+import unittest
+from datetime import date
+from pathlib import Path
+import sys
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from sales_support_agent.services.deck.calendar import refresh_stale_follow_up
+from sales_support_agent.services.deck.catalog import CatalogProduct, gather_catalog, named_product_title
+from sales_support_agent.services.deck.quality import assess_deck_content, public_deck_block_reason
+from sales_support_agent.services.deck.sections import renumber_rendered_sections
+
+try:
+    from sqlalchemy import select
+
+    from sales_support_agent.models.database import create_session_factory, init_database, session_scope
+    from sales_support_agent.models.entities import AutomationRun
+    from sales_support_agent.services.deck.market_evidence import LaunchMarket
+    from sales_support_agent.services.deck_generator import DeckGenerationService
+    from sales_support_agent.services.helium10 import XrayProduct
+    from sales_support_agent.services.product_research import EnrichedHeroProduct
+    from tests.test_deck_generator import _build_settings
+
+    SQLALCHEMY_AVAILABLE = True
+except ModuleNotFoundError as exc:
+    if exc.name not in {"sqlalchemy", "tests"}:
+        raise
+    SQLALCHEMY_AVAILABLE = False
+
+
+class CatalogAndCopyTests(unittest.TestCase):
+    def test_homepage_title_is_not_a_named_product(self) -> None:
+        self.assertFalse(named_product_title("Home - Example Brand", brand="Example Brand"))
+        self.assertTrue(named_product_title("Steel cargo lock", brand="Example Brand"))
+
+    def test_shopify_catalog_reads_product_pages_not_the_homepage(self) -> None:
+        pages = {
+            "https://example.test/products.json?limit=8": (
+                200,
+                "application/json",
+                '{"products":[{"title":"Steel cargo lock","handle":"steel-cargo-lock",'
+                '"images":[{"src":"https://cdn.example.test/lock.jpg"}],'
+                '"variants":[{"price":"42.00"}],"body_html":"<p>A lock.</p>"}]}',
+            )
+        }
+
+        def fetch(url: str):
+            return pages.get(url, (404, "text/html", ""))
+
+        products = gather_catalog("https://example.test", fetch=fetch)
+        self.assertEqual([item.name for item in products], ["Steel cargo lock"])
+        self.assertEqual(products[0].image_url, "https://cdn.example.test/lock.jpg")
+        self.assertEqual(products[0].price, "$42.00")
+
+    def test_placeholder_and_duplicate_blocks_fail_the_gate(self) -> None:
+        placeholder = assess_deck_content("<p>NO IMAGE AVAILABLE</p>")
+        self.assertIn("image placeholder", placeholder)
+        sentence = "Simplify the above-the-fold value proposition so the primary outcome is readable in under five seconds."
+        duplicate = assess_deck_content(f"<ul><li>{sentence}</li><li>{sentence}</li></ul>")
+        self.assertIn("duplicate block", duplicate)
+
+    def test_full_deck_meta_requires_products_image_and_market_evidence(self) -> None:
+        html = (
+            '<meta name="anata-market-mode" content="dtc">'
+            '<meta name="anata-named-products" content="0">'
+            '<meta name="anata-product-image" content="no">'
+            '<meta name="anata-competitor-count" content="0">'
+            '<meta name="anata-keyword-count" content="0">'
+        )
+        findings = assess_deck_content(html)
+        for item in ("no named products", "no product image", "no competitor data", "no keyword data"):
+            self.assertIn(item, findings)
+        reason = public_deck_block_reason(
+            {"market_mode": "dtc", "content_gate_passed": False, "content_gate_findings": findings}
+        )
+        self.assertTrue(reason.lower().startswith("content gate"))
+
+    def test_past_and_holiday_follow_up_dates_move_forward(self) -> None:
+        thanksgiving = "Follow-up on Thursday, November 26"
+        refreshed = refresh_stale_follow_up(thanksgiving, today=date(2026, 11, 29))
+        self.assertNotIn("November 26", refreshed)
+        self.assertTrue(refreshed.startswith("Follow-up on "))
+        kept = refresh_stale_follow_up("Follow-up on Wednesday, December 2", today=date(2026, 11, 29))
+        self.assertEqual(kept, "Follow-up on Wednesday, December 2")
+
+    def test_rendered_numbers_follow_the_sections_that_exist(self) -> None:
+        html = """
+        <ul class="rail-list">
+          <li><a class="rail-item is-summary" href="#summary"><span class="num">★</span>Executive summary</a></li>
+          <li><a class="rail-item" href="#sec-01"><span class="num">01</span>Brand</a></li>
+          <li><a class="rail-item is-disabled" href="#"><span class="num">03</span>Competitors</a></li>
+          <li><a class="rail-item" href="#sec-04"><span class="num">04</span>Channel plan</a></li>
+          <li><a class="rail-item" href="#sec-10"><span class="num">10</span>Offer &amp; pricing</a></li>
+        </ul>
+        <span id="rail-progress-text">Section ★ of 8</span>
+        <a class="rail-util primary" href="#sec-08">Get started</a>
+        <a class="scroll-link" href="#sec-08">Section 08 · Offers</a>
+        <div class="section-divider" id="sec-01"><div class="sd-num">01</div></div>
+        <div class="section-divider" id="sec-04"><div class="sd-num">04</div></div>
+        <div class="section-divider" id="sec-10"><div class="sd-num">10</div><h2>Offer and pricing</h2></div>
+        """
+        rendered = renumber_rendered_sections(html)
+        self.assertNotIn("is-disabled", rendered)
+        numbers = re.findall(r'<div class="sd-num">(\d+)</div>', rendered)
+        self.assertEqual(numbers, ["01", "02", "03"])
+        self.assertIn('href="#sec-03"', rendered)
+        self.assertIn("Section ★ of 3", rendered)
+        self.assertIn('class="rail-util primary" href="#sec-03"', rendered)
+        self.assertIn("Section 03 · Offers", rendered)
+
+
+def _catalog() -> tuple[CatalogProduct, ...]:
+    return (
+        CatalogProduct(
+            name="Steel cargo lock",
+            url="https://example.test/products/steel-cargo-lock",
+            image_url="https://cdn.example.test/lock.jpg",
+            price="$42.00",
+            description="A lock for commercial cargo doors.",
+        ),
+    )
+
+
+def _market(query: str, brand: str = "") -> LaunchMarket:
+    del brand
+    return LaunchMarket(
+        query=query or "cargo lock",
+        keywords=(query or "cargo lock",),
+        source="test",
+        competitors=(
+            XrayProduct(
+                display_order=1,
+                title="Heavy duty cargo lock",
+                asin="B0EXAMPLE1",
+                url="https://www.amazon.com/dp/B0EXAMPLE1",
+                image_url="https://cdn.example.test/rival.jpg",
+                brand="Example Rival",
+                price=39.0,
+                price_label="$39.00",
+                revenue=None,
+                revenue_label="",
+                units_sold=None,
+                units_label="",
+                bsr=None,
+                bsr_label="",
+                rating=4.2,
+                rating_label="4.2",
+                review_count=80,
+                category="cargo",
+                seller_country="",
+                size_tier="",
+                fulfillment="",
+                dimensions="",
+                weight="",
+            ),
+        ),
+    )
+
+
+@unittest.skipUnless(SQLALCHEMY_AVAILABLE, "sqlalchemy is required")
+class LaunchDeckTests(unittest.TestCase):
+    def _hero(self) -> EnrichedHeroProduct:
+        return EnrichedHeroProduct(
+            asin="",
+            candidate_asin="",
+            brand_name="Example Brand",
+            title="Home - Example Brand",
+            source_url="https://example.test",
+            description="Commercial cargo and logistics security equipment.",
+            price="",
+            dimensions="",
+            image_url="",
+            product_type="cargo",
+            bsr=None,
+            rating=None,
+            review_count=None,
+            identity_source="website",
+            market_metrics_source="",
+            tags=(),
+            warnings=(),
+        )
+
+    def _generate(self, *, with_evidence: bool):
+        from sales_support_agent.services.deck.amazon_presence import AmazonPresence
+
+        session_factory = create_session_factory("sqlite:///:memory:")
+        init_database(session_factory)
+        absent = AmazonPresence(status="absent", source="search", detail="No matching listing.")
+        with session_scope(session_factory) as session:
+            service = DeckGenerationService(_build_settings(), session)
+            service.product_research.enrich_target_product = lambda _target: self._hero()  # type: ignore[method-assign]
+            service.amazon_lookup = lambda brand_name, domain="": absent  # type: ignore[method-assign]
+            service.catalog_lookup = (lambda _url: _catalog()) if with_evidence else (lambda _url: ())  # type: ignore[method-assign]
+            service.market_lookup = _market if with_evidence else (lambda query, brand="": None)  # type: ignore[method-assign]
+            result = service.generate_deck(
+                target_product_input="https://example.test",
+                include_recommended_plan=True,
+                growth_plan_inputs={},
+                trigger="abby_yes",
+            )
+        with session_scope(session_factory) as session:
+            run = session.execute(select(AutomationRun)).scalar_one()
+            summary = dict(run.summary_json or {})
+        return result, summary
+
+    def test_ready_launch_deck_passes_and_leads_with_the_agency_offer(self) -> None:
+        result, summary = self._generate(with_evidence=True)
+        html = str(summary.get("deck_html") or "")
+        story = str(summary.get("story_markdown") or "")
+        self.assertTrue(result.content_gate_passed, result.content_gate_findings)
+        self.assertIn("Steel cargo lock", html)
+        self.assertIn("https://cdn.example.test/lock.jpg", html)
+        self.assertIn("Heavy duty cargo lock", html)
+        self.assertNotIn("NO IMAGE AVAILABLE", html)
+        self.assertNotIn("No image available", html)
+        self.assertNotIn("No product image available", html)
+        visible = re.sub(r"<style\b[^>]*>.*?</style>", " ", html, flags=re.I | re.S)
+        visible = re.sub(r"<script\b[^>]*>.*?</script>", " ", visible, flags=re.I | re.S)
+        visible = re.sub(r"<img\b[^>]*>", " ", visible, flags=re.I)
+        self.assertNotIn("DYI", visible)
+        self.assertIn("DIY", story)
+        self.assertIn("offer-card featured", html)
+        featured = html.split("offer-card featured", 1)[1][:400]
+        self.assertIn("DFY", featured)
+        self.assertIn("$3,000", featured)
+        self.assertNotIn("Start the free 14-day trial and connect Amazon", html)
+        self.assertNotIn("Anata Intelligence · Free 14-day trial", html)
+        self.assertEqual(html.count("Simplify the above-the-fold value proposition"), 1)
+        numbers = re.findall(r'<div class="sd-num">(\d+)</div>', html)
+        self.assertEqual(numbers, [f"{index:02d}" for index in range(1, len(numbers) + 1)])
+        self.assertIn(f"Section ★ of {len(numbers)}", html)
+        offer_ids = re.findall(r'<div class="section-divider" id="(sec-\d+)"><div class="sd-num">\d+</div>', html)
+        offers_href = re.search(r'class="rail-util primary" href="#(sec-\d+)"', html)
+        self.assertIsNotNone(offers_href)
+        self.assertEqual(offers_href.group(1), offer_ids[-1])
+        self.assertIn("## Executive summary", story)
+        self.assertIn("Amazon launch plan", story)
+        self.assertIn("## Market", story)
+        self.assertIn("Steel cargo lock", story)
+        self.assertIn("**Why now:**", story)
+        self.assertIn("Amazon listing", story)
+
+    def test_b2b_catalog_does_not_use_consumer_case_studies(self) -> None:
+        _result, summary = self._generate(with_evidence=True)
+        html = str(summary.get("deck_html") or "")
+        self.assertNotIn("SeroVital", html)
+        self.assertIn("different audience", html)
+
+    def test_stored_follow_up_date_changes_only_in_the_response(self) -> None:
+        from tests.test_deck_generator import DeckRoutingTests
+
+        client, session_factory = DeckRoutingTests._make_client(self)
+        stored = "<h4>Follow-up on Thursday, November 26</h4>"
+        with session_scope(session_factory) as session:
+            run = AutomationRun(
+                run_type="deck_generation",
+                status="success",
+                trigger="test",
+                summary_json={
+                    "export_token": "date-token",
+                    "deck_slug": "date-check",
+                    "deck_html": stored,
+                    "market_mode": "dtc",
+                    "content_gate_passed": True,
+                    "content_gate_findings": [],
+                    "evidence_status": "ready",
+                    "market_evidence_sufficient": True,
+                },
+            )
+            session.add(run)
+            session.flush()
+            run_id = run.id
+        page = client.get(f"/decks/date-check/{run_id}/date-token")
+        self.assertEqual(page.status_code, 200)
+        self.assertNotIn("November 26", page.text)
+        with session_scope(session_factory) as session:
+            saved = session.execute(select(AutomationRun).where(AutomationRun.id == run_id)).scalar_one()
+            self.assertIn("November 26", str((saved.summary_json or {}).get("deck_html") or ""))
+
+
+if __name__ == "__main__":
+    unittest.main()

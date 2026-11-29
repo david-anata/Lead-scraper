@@ -7,6 +7,7 @@ generated on Monday, November 23 follows up on Friday, November 27.
 
 from __future__ import annotations
 
+import re
 from datetime import date, timedelta
 
 
@@ -68,6 +69,69 @@ def holidays_covering(start: date, end: date) -> set[date]:
     for year in years:
         blocked.update(us_federal_holidays(year))
     return blocked
+
+
+_FOLLOW_UP_RE = re.compile(
+    r"Follow-up on (?P<weekday>[A-Z][a-z]+), (?P<month>[A-Z][a-z]+) (?P<day>\d{1,2})"
+)
+_MONTHS = {
+    "january": 1,
+    "february": 2,
+    "march": 3,
+    "april": 4,
+    "may": 5,
+    "june": 6,
+    "july": 7,
+    "august": 8,
+    "september": 9,
+    "october": 10,
+    "november": 11,
+    "december": 12,
+}
+
+
+def _parse_follow_up(weekday: str, month_name: str, day: int, today: date) -> date | None:
+    month = _MONTHS.get(month_name.casefold())
+    if month is None:
+        return None
+    year = today.year
+    try:
+        candidate = date(year, month, day)
+    except ValueError:
+        return None
+    if candidate > today + timedelta(days=45):
+        try:
+            candidate = date(year - 1, month, day)
+        except ValueError:
+            return None
+    if candidate.strftime("%A") != weekday:
+        return candidate
+    return candidate
+
+
+def refresh_stale_follow_up(html: str, *, today: date | None = None) -> str:
+    """Replace a past, weekend, or holiday follow-up date in already-rendered copy.
+
+    The stored deck is not rewritten. Callers apply this to the response only.
+    A date that is still a future weekday and not a federal holiday stays put.
+    """
+
+    if not html or "Follow-up on " not in html:
+        return html
+    current = today or date.today()
+
+    def _replace(match: re.Match[str]) -> str:
+        parsed = _parse_follow_up(match.group("weekday"), match.group("month"), int(match.group("day")), current)
+        if parsed is None:
+            return match.group(0)
+        holiday = parsed in holidays_covering(parsed, parsed)
+        stale = parsed < current or parsed.weekday() >= 5 or holiday
+        if not stale:
+            return match.group(0)
+        fresh = next_follow_up_date(current)
+        return f"Follow-up on {fresh.strftime('%A, %B')} {fresh.day}"
+
+    return _FOLLOW_UP_RE.sub(_replace, html)
 
 
 def next_follow_up_date(generated: date, *, offset_days: int = 3) -> date:
