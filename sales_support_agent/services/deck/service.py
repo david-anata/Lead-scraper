@@ -2563,7 +2563,7 @@ class DeckGenerationService:
             (
                 "Published client results for the same audience."
                 if _case_audience == "consumer"
-                else "Published results are left out when they are a different audience."
+                else "B2B launch would be a new account type for us."
             ),
             ["Client results", "Published sources"] if _case_audience == "consumer" else ["Audience match"],
         )

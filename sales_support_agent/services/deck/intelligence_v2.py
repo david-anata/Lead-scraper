@@ -108,6 +108,9 @@ def brand_audience(*texts: str) -> str:
     return "consumer"
 
 
+B2B_CASE_STUDY_GAP = "B2B launch would be a new account type for us."
+
+
 def case_studies_for_audience(audience: str) -> tuple[dict[str, Any], ...]:
     """Published studies whose audience matches. Unlabeled studies count as consumer."""
 
@@ -684,10 +687,11 @@ def _proof(payload: dict[str, Any], urls: dict[str, str]) -> str:
     )
     studies = case_studies_for_audience(audience)
     if not studies:
-        body = (
-            "<p>Published case studies in this library are a different audience from this catalog, "
-            "so those results are left out.</p>"
+        gap = B2B_CASE_STUDY_GAP if audience == "b2b" else (
+            "Published case studies in this library are a different audience from this catalog, "
+            "so those results are left out."
         )
+        body = f"<p>{_e(gap)}</p>"
         return _slide(7, "proof", "Proof", "Brands that run on Anata", body, urls)
     for study in studies:
         rows = "".join(

@@ -59,6 +59,14 @@ class CatalogAndCopyTests(unittest.TestCase):
         self.assertEqual(products[0].image_url, "https://cdn.example.test/lock.jpg")
         self.assertEqual(products[0].price, "$42.00")
 
+    def test_b2b_catalog_without_matching_studies_says_so(self) -> None:
+        from sales_support_agent.services.deck.agency_sections import render_case_studies_section
+
+        html = render_case_studies_section(audience="b2b")
+        self.assertIn("B2B launch would be a new account type for us.", html)
+        self.assertNotIn("SeroVital", html)
+        self.assertNotIn("case-studies/", html)
+
     def test_placeholder_and_duplicate_blocks_fail_the_gate(self) -> None:
         placeholder = assess_deck_content("<p>NO IMAGE AVAILABLE</p>")
         self.assertIn("image placeholder", placeholder)
@@ -251,7 +259,7 @@ class LaunchDeckTests(unittest.TestCase):
         _result, summary = self._generate(with_evidence=True)
         html = str(summary.get("deck_html") or "")
         self.assertNotIn("SeroVital", html)
-        self.assertIn("different audience", html)
+        self.assertIn("B2B launch would be a new account type for us.", html)
 
     def test_stored_follow_up_date_changes_only_in_the_response(self) -> None:
         from tests.test_deck_generator import DeckRoutingTests

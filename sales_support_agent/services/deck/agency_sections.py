@@ -17,6 +17,7 @@ from sales_support_agent.services.deck.calendar import next_follow_up_date
 from typing import Any
 
 from sales_support_agent.services.deck.intelligence_v2 import (
+    B2B_CASE_STUDY_GAP,
     TRIAL_LABEL,
     _LOOP,
     _present,
@@ -73,14 +74,15 @@ def render_case_studies_section(
 ) -> str:
     studies = case_studies_for_audience(audience)
     if not studies:
+        gap = (
+            B2B_CASE_STUDY_GAP
+            if str(audience or "").strip().lower() == "b2b"
+            else "The published case studies are a different audience from this catalog, so those results are left out."
+        )
         return (
             '<section class="slide slide-proof" data-screen-label="09 Case studies">'
-            + _head(
-                "Case studies",
-                "Brands that run on Anata",
-                "Published results stay in the library until one matches this catalog's audience.",
-            )
-            + "<p>The published case studies are a different audience from this catalog, so those results are left out.</p>"
+            + _head("Case studies", "Brands that run on Anata", gap)
+            + f"<p>{_e(gap)}</p>"
             + "</section>"
         )
     cards = []
