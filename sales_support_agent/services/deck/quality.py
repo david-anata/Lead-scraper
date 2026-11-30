@@ -144,7 +144,7 @@ _PRICE_CLAIM_RE = re.compile(
     re.IGNORECASE,
 )
 _META_CONTENT_RE = re.compile(
-    r'<meta\s+name="(?P<name>anata-scraped-support|anata-store-category|anata-listing-titles)"\s+content="(?P<value>[^"]*)"',
+    r'<meta\s+name="(?P<name>anata-scraped-support|anata-store-category|anata-listing-titles|anata-brand)"\s+content="(?P<value>[^"]*)"',
     re.IGNORECASE,
 )
 _EMPTY_METRIC_TOKENS = {
@@ -417,6 +417,9 @@ _PACK_OR_SIZE_TOKENS = frozenset({
     "pack", "packs", "count", "counts", "ct", "pk", "pcs", "pc",
     "piece", "pieces", "set", "sets", "ounce", "ounces", "oz", "of",
 })
+_BRAND_FILLER_TOKENS = frozenset({
+    "us", "usa", "uk", "eu", "official", "store", "shop", "site",
+})
 
 
 def _plain_title(value: str) -> str:
@@ -452,12 +455,30 @@ def _match_tokens(value: str) -> list[str]:
     return tokens
 
 
-def _shown_matches_raw_title(shown: str, raw: str) -> bool:
+def _is_brand_only_title(shown: str, brand: str) -> bool:
+    """True when the shown text is the brand, or the brand plus a store word.
+
+    "Sonrei" and "fwee US" are the brand. "Grip Stick" is not, even though
+    it is only two words.
+    """
+
+    shown_tokens = _match_tokens(shown)
+    brand_tokens = _match_tokens(brand)
+    if not shown_tokens or not brand_tokens:
+        return False
+    allowed = set(brand_tokens) | _BRAND_FILLER_TOKENS
+    if not all(token in allowed for token in shown_tokens):
+        return False
+    return any(token in brand_tokens for token in shown_tokens)
+
+
+def _shown_matches_raw_title(shown: str, raw: str, brand: str = "") -> bool:
     """True when the cleaned title is a segment of the raw Amazon title.
 
     The shown words must appear in order, contiguous once pack and size
-    tokens are ignored. A site page title, a brand-only fragment, and a
-    placeholder such as "Price" do not match.
+    tokens are ignored. A site page title, the brand name itself (including
+    a generic suffix such as US or Store), and a placeholder such as
+    "Price" do not match.
     """
 
     from sales_support_agent.services.deck.formatting import (
@@ -467,43 +488,31 @@ def _shown_matches_raw_title(shown: str, raw: str) -> bool:
 
     if not str(shown or "").strip() or not str(raw or "").strip():
         return False
-    if looks_like_site_title(shown) or (price_label_is_placeholder(shown) and not re.search(r"\d", shown)):
+    if looks_like_site_title(shown, brand) or (price_label_is_placeholder(shown) and not re.search(r"\d", shown)):
+        return False
+    if _is_brand_only_title(shown, brand):
         return False
     shown_tokens = _match_tokens(shown)
     raw_tokens = _match_tokens(raw)
-    if len(shown_tokens) < 2 or len(shown_tokens) > len(raw_tokens):
+    if not shown_tokens or len(shown_tokens) > len(raw_tokens):
         return False
     span = len(shown_tokens)
-    aligned = any(raw_tokens[start:start + span] == shown_tokens for start in range(len(raw_tokens) - span + 1))
-    if not aligned:
-        return False
-    plain_shown = _plain_title(shown)
-    plain_raw = _plain_title(raw)
-    parts = [part.strip() for part in re.split(r"\s+-\s+|\s+\|\s+", plain_raw) if part.strip()]
-    # A short leading fragment with no product detail is the brand alone.
-    # "Earth Moon Magick" is not the Anima listing. "Xvive U4 Monitor" has
-    # a model token, and a long leading product name is the product.
-    if (
-        len(parts) > 1
-        and parts[0] == plain_shown
-        and len(plain_shown.split()) <= 4
-        and not re.search(r"\d", plain_shown)
-    ):
-        return False
-    return True
+    return any(raw_tokens[start:start + span] == shown_tokens for start in range(len(raw_tokens) - span + 1))
 
 
 def _unmatched_product_title(html_text: str) -> bool:
     """True when a shown product title is not one of the raw Amazon listing titles."""
 
-    allowed_raw = html.unescape(_meta_values(html_text).get("anata-listing-titles", ""))
+    meta = _meta_values(html_text)
+    allowed_raw = html.unescape(meta.get("anata-listing-titles", ""))
     allowed = [part.strip() for part in allowed_raw.split("||") if part.strip()]
     if not allowed:
         return False
+    brand = html.unescape(meta.get("anata-brand", ""))
     shown = re.findall(r"data-product-title=(['\"])(.*?)\1", html_text or "")
     for _quote, item in shown:
         title = html.unescape(item).strip()
-        if title and not any(_shown_matches_raw_title(title, raw) for raw in allowed):
+        if title and not any(_shown_matches_raw_title(title, raw, brand) for raw in allowed):
             return True
     return False
 

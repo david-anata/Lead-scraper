@@ -2720,6 +2720,7 @@ class DeckGenerationService:
             f'<meta name="anata-store-category" content="{_store_category}">'
             f'<meta name="anata-scraped-support" content="{" ".join(_support_tokens)}">'
             f'<meta name="anata-category-family" content="{html.escape(category_family(str(target.get("store_category") or "")), quote=True)}">'
+            f'<meta name="anata-brand" content="{html.escape(str(target.get("brand_name") or ""), quote=True)}">'
         )
         _listing_titles = []
         for _listing in _amazon_listings:

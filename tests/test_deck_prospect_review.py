@@ -457,15 +457,35 @@ class GeneralizedCheckTests(unittest.TestCase):
             self.assertNotIn("unmatched product title", assess_deck_content(deck), cleaned)
         site = "fwee US | New and Innovative: The Future of Makeup"
         site_deck = (
+            '<meta name="anata-brand" content="fwee">'
             '<meta name="anata-listing-titles" content="fwee Lip & Cheek Blurry Pudding Pot">'
             f'<strong data-product-title="{site}">{site}</strong>'
         )
         findings = assess_deck_content(site_deck)
         self.assertIn("site title", findings)
         self.assertIn("unmatched product title", findings)
+        grip = (
+            "Grip Stick - Hydrating Lip Treatment for Dry Lips with Nourishing "
+            "Ingredients and a Smooth Lightweight Finish"
+        )
+        grip_deck = (
+            '<meta name="anata-brand" content="Sonrei">'
+            f'<meta name="anata-listing-titles" content="{grip}">'
+            '<strong data-product-title="Grip Stick">Grip Stick</strong>'
+        )
+        self.assertNotIn("unmatched product title", assess_deck_content(grip_deck))
         self.assertIn(
             "unmatched product title",
             assess_deck_content(
+                '<meta name="anata-brand" content="Sonrei">'
+                f'<meta name="anata-listing-titles" content="{grip}">'
+                '<strong data-product-title="Sonrei">Sonrei</strong>'
+            ),
+        )
+        self.assertIn(
+            "unmatched product title",
+            assess_deck_content(
+                '<meta name="anata-brand" content="Earth Moon Magick">'
                 f'<meta name="anata-listing-titles" content="{anima}">'
                 '<strong data-product-title="Earth Moon Magick">Earth Moon Magick</strong>'
             ),
