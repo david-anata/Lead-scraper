@@ -141,33 +141,6 @@ def asin_listings(products: Iterable[Any]) -> list[Any]:
     return out
 
 
-def _variant_group_key(product: Any) -> tuple[Any, ...] | None:
-    brand = str(getattr(product, "brand", "") or "").strip().lower()
-    if not brand:
-        return None
-    parent_units = getattr(product, "parent_units", None)
-    parent_revenue = getattr(product, "parent_revenue", None)
-    if parent_units and parent_revenue and float(parent_units) > 0 and float(parent_revenue) > 0:
-        return ("parent", brand, int(round(float(parent_units))), int(round(float(parent_revenue))))
-    units = int(round(float(getattr(product, "units_sold", 0) or 0)))
-    revenue = int(round(float(getattr(product, "revenue", 0) or 0)))
-    if units > 0:
-        return ("figure", brand, units, revenue)
-    return None
-
-
-def _child_amounts_should_sum(members: list[Any]) -> bool:
-    """True when the rows are separate ASIN amounts, not one parent figure copied onto each child."""
-
-    revenues = [round(float(getattr(product, "revenue", 0) or 0), 2) for product in members]
-    if len(set(revenues)) > 1:
-        return True
-    parent = getattr(members[0], "parent_revenue", None)
-    if parent is None:
-        return False
-    return abs(float(parent) - revenues[0]) > 0.009
-
-
 def _with_summed_amounts(product: Any, revenue: float, units: float) -> Any:
     units_label = f"{int(round(units)):,}" if abs(units - round(units)) < 0.001 else f"{units:,.2f}"
     updates = {
@@ -175,6 +148,8 @@ def _with_summed_amounts(product: Any, revenue: float, units: float) -> Any:
         "units_sold": units,
         "revenue_label": f"${revenue:,.2f}",
         "units_label": units_label,
+        "revenue_is_parent_fallback": False,
+        "units_is_parent_fallback": False,
     }
     if is_dataclass(product) and not isinstance(product, type):
         fields = set(getattr(product, "__dataclass_fields__", {}))
@@ -191,18 +166,23 @@ def _with_summed_amounts(product: Any, revenue: float, units: float) -> Any:
 
 
 def unique_listings(products: Iterable[Any]) -> list[Any]:
-    """Display list: one row per parent, with child ASIN revenue and units summed.
+    """Display list: one row per parent.
 
-    Repeated ASINs are dropped. Size variants that share a parent are combined
-    so the deck does not show the same product twice. Rows that repeat one
-    identical revenue figure (the old parent-level export) stay as a single
-    copy of that figure rather than being added together.
+    Revenue and units on that row come from ``group_amount``, the same rule
+    as the market total. Rows with no parent keep their own amount. Identical
+    copies of one figure still collapse to a single row.
     """
+
+    from sales_support_agent.services.helium10 import _parent_count_key, group_amount
 
     groups: dict[tuple[Any, ...], list[Any]] = {}
     order: list[tuple[Any, ...]] = []
-    for index, product in enumerate(asin_listings(products)):
-        key = _variant_group_key(product) or ("solo", index)
+    solos: list[Any] = []
+    for product in asin_listings(products):
+        key = _parent_count_key(product)
+        if key is None:
+            solos.append(product)
+            continue
         if key not in groups:
             order.append(key)
             groups[key] = []
@@ -210,13 +190,30 @@ def unique_listings(products: Iterable[Any]) -> list[Any]:
     out: list[Any] = []
     for key in order:
         members = groups[key]
-        if len(members) == 1 or not _child_amounts_should_sum(members):
+        if len(members) == 1:
             out.append(members[0])
             continue
         primary = max(members, key=lambda item: float(getattr(item, "revenue", 0) or 0))
-        revenue = sum(float(getattr(item, "revenue", 0) or 0) for item in members)
-        units = sum(float(getattr(item, "units_sold", 0) or 0) for item in members)
-        out.append(_with_summed_amounts(primary, revenue, units))
+        out.append(
+            _with_summed_amounts(
+                primary,
+                group_amount(members, "revenue"),
+                group_amount(members, "units"),
+            )
+        )
+    # No parent: keep each row's own amount. Identical brand/units/revenue
+    # copies are the same figure repeated, so the first one stands for them.
+    seen_figures: set[tuple[str, int, int]] = set()
+    for product in solos:
+        brand = str(getattr(product, "brand", "") or "").strip().lower()
+        units = int(round(float(getattr(product, "units_sold", 0) or 0)))
+        revenue = int(round(float(getattr(product, "revenue", 0) or 0)))
+        if brand and units > 0:
+            figure = (brand, units, revenue)
+            if figure in seen_figures:
+                continue
+            seen_figures.add(figure)
+        out.append(product)
     return out
 
 
@@ -235,10 +232,10 @@ class BrandShare:
 
 
 def brand_shares(products: list[Any]) -> list[BrandShare]:
-    from sales_support_agent.services.helium10 import counted_metric
+    from sales_support_agent.services.helium10 import total_for_field
 
     listings = asin_listings(products)
-    total = counted_metric(listings, field="revenue", fallback_flag="revenue_is_parent_fallback")
+    total = total_for_field(listings, "revenue")
     buckets: dict[str, list[Any]] = {}
     labels: dict[str, str] = {}
     for product in listings:
@@ -249,7 +246,7 @@ def brand_shares(products: list[Any]) -> list[BrandShare]:
         labels.setdefault(name.lower(), name)
     rows = []
     for key, items in buckets.items():
-        revenue = counted_metric(items, field="revenue", fallback_flag="revenue_is_parent_fallback")
+        revenue = total_for_field(items, "revenue")
         rows.append(BrandShare(labels[key], len(items), revenue, share_pct(revenue, total)))
     rows.sort(key=lambda row: row.revenue, reverse=True)
     return rows

@@ -1471,8 +1471,40 @@ class DeckRoutingTests(unittest.TestCase):
             "Acme,10,100,,2500,,1100,4.0,6\n"
         )
         mixed_report = parse_xray_csv((header + mixed).encode())
-        self.assertEqual(mixed_report.total_revenue, 2900)
-        self.assertEqual(mixed_report.total_units_sold, 110)
+        # The parent figure already includes the populated child, so the
+        # total is the parent amount, not parent plus that child.
+        self.assertEqual(mixed_report.total_revenue, 2500)
+        self.assertEqual(mixed_report.total_units_sold, 100)
+
+        split_sales = (
+            "Child A,B0SPLIT001,https://www.amazon.com/dp/B0SPLIT001,https://example.com/a.jpg,"
+            "Acme,10,100,,5000,400,1000,4.0,5\n"
+            "Child B,B0SPLIT002,https://www.amazon.com/dp/B0SPLIT002,https://example.com/b.jpg,"
+            "Acme,10,100,,5000,600,1100,4.0,6\n"
+        )
+        split_report = parse_xray_csv((header + split_sales).encode())
+        self.assertEqual(split_report.total_revenue, 1000)
+        self.assertEqual(split_report.total_units_sold, 100)
+        from sales_support_agent.services.deck.intelligence_v2 import unique_listings
+
+        shown = unique_listings(split_report.products)
+        self.assertEqual(len(shown), 1)
+        self.assertEqual(shown[0].units_sold, 100)
+        self.assertEqual(shown[0].revenue, 1000)
+
+        genuine = (
+            "Child A,B0REAL0001,https://www.amazon.com/dp/B0REAL0001,https://example.com/a.jpg,"
+            "Acme,10,999,15,999,200,1000,4.0,5\n"
+            "Child B,B0REAL0002,https://www.amazon.com/dp/B0REAL0002,https://example.com/b.jpg,"
+            "Acme,10,999,25,999,300,1100,4.0,6\n"
+        )
+        genuine_report = parse_xray_csv((header + genuine).encode())
+        self.assertEqual(genuine_report.total_revenue, 500)
+        self.assertEqual(genuine_report.total_units_sold, 40)
+        genuine_shown = unique_listings(genuine_report.products)
+        self.assertEqual(len(genuine_shown), 1)
+        self.assertEqual(genuine_shown[0].revenue, 500)
+        self.assertEqual(genuine_shown[0].units_sold, 40)
 
         # Legacy Xray with no Parent Level columns → falls back to ASIN.
         legacy_format = (

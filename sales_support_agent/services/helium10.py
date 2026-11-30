@@ -329,8 +329,8 @@ def parse_xray_csv(content: bytes) -> Helium10XrayReport:
     # Genuine ASIN amounts add across children. A parent figure used only
     # because the ASIN cell was blank is the same number on every child, so
     # it is counted once per parent.
-    total_revenue = counted_metric(products, field="revenue", fallback_flag="revenue_is_parent_fallback")
-    total_units = counted_metric(products, field="units_sold", fallback_flag="units_is_parent_fallback")
+    total_revenue = total_for_field(products, "revenue")
+    total_units = total_for_field(products, "units")
     distinct_brand_count = len({(p.brand or "").strip().lower() for p in products if (p.brand or "").strip()})
     prices = [product.price for product in products if product.price is not None]
     bsrs = [product.bsr for product in products if product.bsr is not None]
@@ -751,22 +751,68 @@ def _fill_blank_fields(primary: dict[str, str], secondary: dict[str, str]) -> di
     return merged
 
 
+_FIELD_SPEC: dict[str, tuple[str, str, str]] = {
+    "revenue": ("revenue", "revenue_is_parent_fallback", "parent_revenue"),
+    "units": ("units_sold", "units_is_parent_fallback", "parent_units"),
+}
+
+
 def _parent_count_key(product: Any) -> tuple[Any, ...] | None:
+    """Identity of a parent group. None when the row has no parent figure."""
+
     brand = str(getattr(product, "brand", "") or "").strip().lower()
+    if not brand:
+        return None
     parent_units = getattr(product, "parent_units", None)
     parent_revenue = getattr(product, "parent_revenue", None)
-    if not brand or not parent_units or not parent_revenue:
+    units_key = int(round(float(parent_units))) if parent_units and float(parent_units) > 0 else None
+    revenue_key = int(round(float(parent_revenue))) if parent_revenue and float(parent_revenue) > 0 else None
+    if units_key is None and revenue_key is None:
         return None
-    if float(parent_units) <= 0 or float(parent_revenue) <= 0:
-        return None
-    return (brand, int(round(float(parent_units))), int(round(float(parent_revenue))))
+    return (brand, units_key, revenue_key)
 
 
-def counted_metric(products: Iterable[Any], *, field: str, fallback_flag: str) -> float:
-    """Sum a metric, counting a repeated parent fallback once per parent."""
+def group_amount(children: Iterable[Any], field: str) -> float:
+    """Canonical amount for one parent group and one field.
 
-    total = 0.0
-    seen_parents: set[tuple[Any, ...]] = set()
+    Revenue and units are decided separately.
+
+    - Every child has its own ASIN amount: sum those amounts.
+    - Otherwise, if the parent figure is present: use it once. It already
+      includes every child, so a genuine sibling is not added on top.
+    - Otherwise: sum the genuine ASIN amounts that exist.
+
+    A row with no parent is not a group. Callers add that row's own amount.
+    """
+
+    value_attr, flag_attr, parent_attr = _FIELD_SPEC[field]
+    rows = list(children)
+    if not rows:
+        return 0.0
+
+    def _genuine(row: Any) -> bool:
+        return not bool(getattr(row, flag_attr, False))
+
+    parent_figure: float | None = None
+    for row in rows:
+        raw = getattr(row, parent_attr, None)
+        if raw is not None and float(raw) > 0:
+            parent_figure = float(raw)
+            break
+    if all(_genuine(row) for row in rows):
+        return sum(float(getattr(row, value_attr, 0) or 0) for row in rows)
+    if parent_figure is not None:
+        return parent_figure
+    return sum(float(getattr(row, value_attr, 0) or 0) for row in rows if _genuine(row))
+
+
+def total_for_field(products: Iterable[Any], field: str) -> float:
+    """Market total for one field: each parent group once, then rows with no parent."""
+
+    value_attr = _FIELD_SPEC[field][0]
+    groups: dict[tuple[Any, ...], list[Any]] = {}
+    order: list[tuple[Any, ...]] = []
+    solos: list[Any] = []
     seen_asins: set[str] = set()
     for product in products:
         asin = str(getattr(product, "asin", "") or "").strip().upper()
@@ -774,13 +820,16 @@ def counted_metric(products: Iterable[Any], *, field: str, fallback_flag: str) -
             continue
         if asin:
             seen_asins.add(asin)
-        amount = float(getattr(product, field, 0) or 0)
-        if getattr(product, fallback_flag, False):
-            key = _parent_count_key(product) or ("asin", asin or id(product))
-            if key in seen_parents:
-                continue
-            seen_parents.add(key)
-        total += amount
+        key = _parent_count_key(product)
+        if key is None:
+            solos.append(product)
+            continue
+        if key not in groups:
+            order.append(key)
+            groups[key] = []
+        groups[key].append(product)
+    total = sum(group_amount(groups[key], field) for key in order)
+    total += sum(float(getattr(product, value_attr, 0) or 0) for product in solos)
     return total
 
 
