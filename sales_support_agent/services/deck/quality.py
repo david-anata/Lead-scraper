@@ -211,6 +211,19 @@ _LAUNCH_ON_SELLER_RE = re.compile(
     r")",
     re.IGNORECASE,
 )
+_PLACEHOLDER_PRICE_LINE_RE = re.compile(
+    r"price on the site:\s*(?!\$?\d)(?:price|sale|from|usd|dollars?)\b",
+    re.IGNORECASE,
+)
+_SITE_TITLE_GATE_RE = re.compile(
+    r"(?:"
+    r"\bnew and innovative\b"
+    r"|\bthe future of\b"
+    r"|your listing today\s+tarot\s*&\s*oracle decks"
+    r"|your listing today\s+\S+\s+us\s*\|"
+    r")",
+    re.IGNORECASE,
+)
 _ASSUMED_FEE_RE = re.compile(
     r"amazon referral fee.{0,180}?estimated at\s+\d+(?:\.\d+)?\s*%"
     r"|assumed rate",
@@ -323,6 +336,10 @@ def assess_deck_content(html_text: str, *, amazon_presence: str = "") -> list[st
         findings.append("duplicated deck copy")
     if _ASSUMED_FEE_RE.search(visible):
         findings.append("assumed referral fee")
+    if _PLACEHOLDER_PRICE_LINE_RE.search(visible):
+        findings.append("placeholder price")
+    if _SITE_TITLE_GATE_RE.search(visible):
+        findings.append("site title")
     return findings
 
 

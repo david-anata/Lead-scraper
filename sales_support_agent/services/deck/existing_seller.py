@@ -53,6 +53,11 @@ def focus_listing(listings: list[dict[str, Any]] | tuple[dict[str, Any], ...] | 
     return max(rows, key=sort_key)
 
 
+def _count_label(count: int, singular: str) -> str:
+    word = singular if int(count) == 1 else f"{singular}s"
+    return f"{int(count):,} {word}"
+
+
 def listing_line(item: dict[str, Any]) -> str:
     """One listing, once: title, ASIN, rating, reviews, price, image count."""
 
@@ -68,13 +73,13 @@ def listing_line(item: dict[str, Any]) -> str:
         parts.append(f"{float(rating):.1f} stars")
     reviews = item.get("review_count")
     if isinstance(reviews, int):
-        parts.append(f"{reviews:,} reviews")
+        parts.append(_count_label(reviews, "review"))
     price = str(item.get("price") or "").strip()
     if price:
         parts.append(price)
     images = item.get("image_count")
     if isinstance(images, int):
-        parts.append(f"{images} images")
+        parts.append(_count_label(images, "image"))
     return ", ".join(parts)
 
 
@@ -95,11 +100,11 @@ def catalog_html(listings: list[dict[str, Any]] | tuple[dict[str, Any], ...] | N
         rating = item.get("rating")
         reviews = item.get("review_count")
         if isinstance(rating, (int, float)) and isinstance(reviews, int):
-            positions.append(f"{asin} is at {float(rating):.1f} stars from {reviews:,} reviews.")
+            positions.append(f"{asin} is at {float(rating):.1f} stars from {_count_label(reviews, 'review')}.")
         elif isinstance(rating, (int, float)):
             positions.append(f"{asin} is at {float(rating):.1f} stars.")
         elif isinstance(reviews, int):
-            positions.append(f"{asin} has {reviews:,} reviews.")
+            positions.append(f"{asin} has {_count_label(reviews, 'review')}.")
     if focus_asin:
         lead = f"Focus on {focus_asin} first. It has the strongest review base in the matched catalog."
     else:
@@ -135,23 +140,33 @@ def creative_html(listings: list[dict[str, Any]] | tuple[dict[str, Any], ...] | 
             "<p>Image work waits on the ASIN list from Seller Central. "
             "This deck does not invent a page that is not already selling.</p>"
         )
-    items: list[str] = []
+    thin: list[tuple[str, int]] = []
+    full: list[tuple[str, int]] = []
+    unknown: list[str] = []
     for item in rows:
         asin = str(item.get("asin") or "").strip() or "This listing"
         images = item.get("image_count")
         if isinstance(images, int) and images < 7:
-            items.append(
-                f"{asin} shows {images} images. Add the open image slots on this live listing: "
-                "one use frame, one proof frame, and one comparison frame."
-            )
+            thin.append((asin, images))
         elif isinstance(images, int):
-            items.append(
-                f"{asin} already has {images} images. Refresh the sequence so each frame makes one claim."
-            )
+            full.append((asin, images))
         else:
-            items.append(
-                f"{asin} did not return an image count. Check the image stack on that live listing before changing creative."
-            )
+            unknown.append(asin)
+    items: list[str] = []
+    if thin:
+        named = ", ".join(f"{asin} ({_count_label(count, 'image')})" for asin, count in thin)
+        items.append(
+            f"{named} need the open image slots filled on the live listing: "
+            "one use frame, one proof frame, and one comparison frame."
+        )
+    if full:
+        named = ", ".join(f"{asin} ({_count_label(count, 'image')})" for asin, count in full)
+        items.append(f"{named} already have a full image stack. Refresh the sequence so each frame makes one claim.")
+    if unknown:
+        named = ", ".join(unknown)
+        items.append(
+            f"{named} did not return an image count. Check the image stack on the live listing before changing creative."
+        )
     lis = "".join(f"<li>{html.escape(line)}</li>" for line in items)
     return f"<ul class=\"cklist\">{lis}</ul>"
 
@@ -168,8 +183,8 @@ def strength_line(listings: list[dict[str, Any]] | tuple[dict[str, Any], ...] | 
     if isinstance(rating, (int, float)) and isinstance(reviews, int):
         return (
             f"{asin} carries the strongest review base in the matched catalog, "
-            f"at {float(rating):.1f} stars from {reviews:,} reviews."
+            f"at {float(rating):.1f} stars from {_count_label(reviews, 'review')}."
         )
     if isinstance(reviews, int):
-        return f"{asin} carries the strongest review base in the matched catalog, with {reviews:,} reviews."
+        return f"{asin} carries the strongest review base in the matched catalog, with {_count_label(reviews, 'review')}."
     return f"{asin} is the listing to focus on in the matched catalog."

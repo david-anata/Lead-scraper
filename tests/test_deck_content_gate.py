@@ -11,7 +11,11 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from sales_support_agent.services.deck.formatting import strip_site_title_noise
+from sales_support_agent.services.deck.formatting import (
+    price_label_is_placeholder,
+    strip_site_title_noise,
+    usable_product_title,
+)
 from sales_support_agent.services.deck.quality import (
     assess_deck_content,
     is_zero_dollar,
@@ -55,6 +59,32 @@ class TitleNoiseTests(unittest.TestCase):
     def test_product_name_hyphen_stays(self) -> None:
         title = "Grip Stick - Hydrating Lip Treatment"
         self.assertEqual(strip_site_title_noise(title), title)
+
+    def test_site_titles_and_placeholder_prices_are_rejected(self) -> None:
+        fwee = "fwee US | New and Innovative: The Future of Makeup"
+        self.assertEqual(
+            usable_product_title(fwee, brand="fwee", fallback="fwee lip tint"),
+            "fwee lip tint",
+        )
+        self.assertEqual(usable_product_title("Tarot & Oracle decks", brand="Earth Moon Magick"), "")
+        self.assertEqual(
+            usable_product_title(
+                "Tarot & Oracle decks",
+                brand="Earth Moon Magick",
+                fallback="Earth Moon Magick Tarot Deck",
+            ),
+            "Earth Moon Magick Tarot Deck",
+        )
+        self.assertTrue(price_label_is_placeholder("Price"))
+        self.assertFalse(price_label_is_placeholder("$18.00"))
+        junk = (
+            "<p>Price on the site: Price</p>"
+            "<span>Your listing today</span><strong>fwee US | New and Innovative: The Future of Makeup</strong>"
+            "<span>Your listing today</span><strong>Tarot &amp; Oracle decks</strong>"
+        )
+        findings = assess_deck_content(junk)
+        self.assertIn("placeholder price", findings)
+        self.assertIn("site title", findings)
 
 
 class ContentGateTests(unittest.TestCase):

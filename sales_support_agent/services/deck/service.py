@@ -118,7 +118,9 @@ from sales_support_agent.services.deck.formatting import (  # noqa: F401
     extract_short_product_name,
     scrub_scraped_page_chrome,
     strategy_deck_title,
+    price_label_is_placeholder,
     strip_site_title_noise,
+    usable_product_title,
     usable_short_name,
     _trim_text,
 )
@@ -1030,7 +1032,7 @@ class DeckGenerationService:
             )
         display_title = _clean_listing_title(target_title)
         if launch_source:
-            display_title = strip_site_title_noise(display_title, brand=explicit_brand or target_brand)
+            display_title = usable_product_title(display_title, brand=explicit_brand or target_brand)
         if _looks_like_raw_asin_label(display_title):
             fallback_phrase = keyword_report.keywords[0].phrase if keyword_report and keyword_report.keywords else ""
             if fallback_phrase:
@@ -1117,6 +1119,7 @@ class DeckGenerationService:
         )
         if (
             is_zero_dollar(target_price_label)
+            or price_label_is_placeholder(target_price_label)
             or target_price_label.strip().lower() in {"unavailable", "n/a", "na", "unknown", "not supplied"}
         ):
             target_price_label = ""
@@ -1241,9 +1244,21 @@ class DeckGenerationService:
             if not target_price_label and str(primary_listing.get("price") or "").strip():
                 target_price_label = str(primary_listing["price"]).strip()
                 price_source = "amazon_listing"
-            listing_title = str(primary_listing.get("title") or "").strip()
+            listing_title = usable_product_title(str(primary_listing.get("title") or ""), brand=target_brand)
             if listing_title and (not display_title or display_title.lower() == target_brand.lower()):
                 display_title = listing_title
+        from sales_support_agent.services.deck.existing_seller import focus_listing
+
+        focus = focus_listing(amazon_listings) if copy_status == "present" else None
+        if focus:
+            focus_title = usable_product_title(str(focus.get("title") or ""), brand=target_brand)
+            focus_asin = str(focus.get("asin") or "").strip()
+            if focus_title:
+                display_title = focus_title
+            elif not display_title:
+                display_title = ""
+            if focus_asin:
+                resolved_target_asin = focus_asin
         target_state = _resolve_target_state(parsed_target["source_type"], target_row=target_row, hero_product=hero_product)
         if copy_status == "present" and target_state == "concept_only":
             target_state = "matched_market" if target_row is not None else "existing_seller"
@@ -2492,7 +2507,7 @@ class DeckGenerationService:
         _div_offerings = _section_divider(
             "sec-07", "07", "Section · Service offerings",
             "Integrated support model — what we do",
-            "Five channels, one contract. Each tab shows the operating commitments we make per channel.",
+            "Amazon, TikTok Shop, Shopify, fulfillment, and shipping.",
             ["Amazon", "TikTok · Shopify", "3PL · Shipping OS"],
         )
         _div_method = _section_divider(
@@ -2805,7 +2820,7 @@ class DeckGenerationService:
           <p class="eyebrow">{'Listing and images' if _existing_seller else ('Launch page' if launch_mode else 'Conversion &amp; PDP')}</p>
           <h2 class="slide-title">{'Listing and image improvements' if _existing_seller else ('What to build before launch' if launch_mode else 'Where the listing needs to improve')}</h2>
         </div>
-        <p class="caption">{html.escape('' if _existing_seller else (dataset.text_fields.get("cro_summary") or ""))}</p>
+        <p class="caption"></p>
       </header>
 
       {creative_html(_amazon_listings) if _existing_seller else ''}
@@ -2820,8 +2835,8 @@ class DeckGenerationService:
           {render_visual_proof_panel(
               target=target,
               best_seller=best_seller,
-              cro_recommendations=cro_recommendations,
-              creative_recommendations=creative_recommendations,
+              cro_recommendations=[],
+              creative_recommendations=[],
               missing_image_asset=no_product_image,
               launch_mode=launch_mode,
           )}

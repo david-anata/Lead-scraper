@@ -993,7 +993,10 @@ def render_visual_proof_panel(
     target_image = str(target.get("image_url") or "").strip()
     unnamed = "The product" if launch_mode else "Your listing"
     target_brand = str(target.get("brand_name") or unnamed).strip()
-    target_title = str(target.get("title") or target.get("asin") or unnamed).strip()
+    from sales_support_agent.services.deck.formatting import usable_product_title
+
+    safe_title = usable_product_title(str(target.get("title") or ""), brand=target_brand)
+    target_title = safe_title or str(target.get("asin") or "").strip()
 
     bs_image = ""
     bs_brand = ""
@@ -1042,7 +1045,7 @@ def render_visual_proof_panel(
         f"<div class='visual-proof-thumb'>{_media(target_image)}</div>"
         "<figcaption>"
         f"<span class='eyebrow-subtle'>{'Launch product' if launch_mode else 'Your listing today'}</span>"
-        f"<strong>{html.escape(_trim_text(target_title, 48))}</strong>"
+        f"{'<strong>' + html.escape(_trim_text(target_title, 48)) + '</strong>' if target_title else ''}"
         f"<span class='muted'>{html.escape(target_brand)}</span>"
         "</figcaption>"
         "</figure>"

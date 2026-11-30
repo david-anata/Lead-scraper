@@ -11,6 +11,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from sales_support_agent.services.deck.existing_seller import creative_html
 from sales_support_agent.services.deck.amazon_presence import (
     ABSENT,
     PRESENT,
@@ -360,6 +361,7 @@ def _hero(
     source_url: str = "https://xviveaudio.com",
     product_type: str = "Wireless audio",
     asin: str = "",
+    price: str = "",
 ) -> EnrichedHeroProduct:
     return EnrichedHeroProduct(
         asin=asin,
@@ -368,7 +370,7 @@ def _hero(
         title=title,
         source_url=source_url,
         description=description,
-        price="",
+        price=price,
         dimensions="",
         image_url="https://example.com/product.jpg",
         product_type=product_type,
@@ -475,6 +477,7 @@ class DeckAmazonStatusTests(unittest.TestCase):
         source_url: str = "https://xviveaudio.com",
         product_type: str = "Wireless audio",
         asin: str = "",
+        price: str = "",
     ):
         session_factory = create_session_factory("sqlite:///:memory:")
         init_database(session_factory)
@@ -485,6 +488,7 @@ class DeckAmazonStatusTests(unittest.TestCase):
             source_url=source_url,
             product_type=product_type,
             asin=asin,
+            price=price,
         )
         with session_scope(session_factory) as session:
             service = DeckGenerationService(_build_settings(), session)
@@ -579,6 +583,93 @@ class DeckAmazonStatusTests(unittest.TestCase):
             amazon_status="present",
         )
         self.assertIn("no market export was supplied", withheld.lower())
+
+    def test_image_advice_and_cro_lines_are_printed_once(self) -> None:
+        html = creative_html((
+            {"asin": "B0XVIVE001", "image_count": 3},
+            {"asin": "B0XVIVE002", "image_count": 4},
+            {"asin": "B0ELVY0001", "image_count": 2},
+        ))
+        advice = "one use frame, one proof frame, and one comparison frame."
+        self.assertEqual(html.count(advice), 1)
+        self.assertIn("B0XVIVE001", html)
+        self.assertIn("B0XVIVE002", html)
+        self.assertIn("B0ELVY0001", html)
+        presence = _presence(PRESENT, listings=(
+            {
+                "asin": "B0XVIVE001",
+                "title": "Xvive U2 Guitar Wireless System",
+                "rating": 4.4,
+                "review_count": 12,
+                "price": "$149.00",
+                "image_count": 3,
+            },
+            {
+                "asin": "B0XVIVE002",
+                "title": "Xvive U4 Monitor",
+                "rating": 4.6,
+                "review_count": 40,
+                "price": "$199.00",
+                "image_count": 4,
+            },
+        ))
+        result, deck = self._generate(
+            presence,
+            brand="Xvive Audio",
+            title="Xvive Audio",
+            description="We build wireless guitar systems.",
+            source_url="https://xviveaudio.com",
+        )
+        self.assertTrue(result.content_gate_passed, result.content_gate_findings)
+        self.assertEqual(deck.count(advice), 1)
+        simplify = "above-the-fold value proposition so the primary outcome is readable in under five seconds"
+        self.assertEqual(deck.count(simplify), 1)
+        self.assertEqual(deck.lower().count("each tab shows the operating commitments we make per channel."), 1)
+        self.assertIn("Focus on B0XVIVE002", deck)
+        self.assertIn("Xvive U4 Monitor", deck)
+
+    def test_site_title_and_placeholder_price_are_omitted(self) -> None:
+        result, html = self._generate(
+            _presence(PRESENT, listings=({
+                "asin": "B0FWEE0001",
+                "title": "fwee lip tint",
+                "rating": 4.5,
+                "review_count": 1,
+                "price": "$18.00",
+                "image_count": 8,
+            },)),
+            brand="fwee",
+            title="fwee US | New and Innovative: The Future of Makeup",
+            description="fwee makes color cosmetics.",
+            source_url="https://benow.co.kr",
+            product_type="Cosmetics",
+            price="Price",
+        )
+        self.assertTrue(result.content_gate_passed, result.content_gate_findings)
+        self.assertNotIn("The Future of Makeup", html)
+        self.assertNotIn("New and Innovative", html)
+        self.assertNotIn("Price on the site: Price", html)
+        self.assertIn("fwee lip tint", html)
+        self.assertIn("1 review", html)
+        self.assertNotIn("1 reviews", html)
+        earth, earth_html = self._generate(
+            _presence(PRESENT, listings=({
+                "asin": "B0MAGICK01",
+                "title": "Earth Moon Magick Tarot Deck",
+                "rating": 4.8,
+                "review_count": 140,
+                "price": "$32.00",
+                "image_count": 5,
+            },)),
+            brand="Earth Moon Magick",
+            title="Tarot & Oracle decks",
+            description="Earth Moon Magick makes tarot and ritual goods.",
+            source_url="https://earthmoonmagick.com",
+            product_type="Tarot",
+        )
+        self.assertTrue(earth.content_gate_passed, earth.content_gate_findings)
+        self.assertNotIn("Your listing today</span><strong>Tarot", earth_html)
+        self.assertIn("Earth Moon Magick Tarot Deck", earth_html)
 
     def test_confirmed_absence_may_say_so_and_passes_the_gate(self) -> None:
         result, html = self._generate(

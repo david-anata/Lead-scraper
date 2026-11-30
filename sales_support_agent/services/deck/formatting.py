@@ -533,6 +533,90 @@ def clean_strategy_brand(brand: str) -> str:
     return " ".join(tokens).strip()
 
 
+_SLOGAN_TITLE_RE = re.compile(
+    r"\b(?:future of|new and innovative|welcome to|official (?:site|store|shop)|home page|shop all)\b",
+    re.IGNORECASE,
+)
+_CATEGORY_TITLE_WORDS = frozenset({
+    "tarot", "oracle", "deck", "decks", "shop", "store", "product", "products",
+    "collection", "collections", "catalog", "makeup", "beauty", "skincare",
+    "the", "and", "of", "for", "a", "an", "all", "new",
+})
+_PLACEHOLDER_PRICE_WORDS = frozenset({
+    "price", "sale", "from", "usd", "dollar", "dollars", "see", "now", "shop",
+})
+
+
+def _title_tokens(value: str) -> list[str]:
+    return re.findall(r"[a-z0-9]+", str(value or "").lower())
+
+
+def _is_brand_plus_region(title: str, brand: str) -> bool:
+    tokens = str(title or "").split()
+    brand_tokens = [token for token in str(brand or "").split() if token]
+    if not tokens or not brand_tokens or len(tokens) <= len(brand_tokens):
+        return False
+    if [token.lower() for token in tokens[: len(brand_tokens)]] != [token.lower() for token in brand_tokens]:
+        return False
+    return all(token.lower() in _REGION_SUFFIXES for token in tokens[len(brand_tokens) :])
+
+
+def looks_like_site_title(title: str, brand: str = "") -> bool:
+    """True when a scraped string is a page title or a catalog heading, not a product.
+
+    "fwee US | New and Innovative: The Future of Makeup" and "Tarot & Oracle decks"
+    are storefront titles. "Grip Stick - Hydrating Lip Treatment" is a product.
+    """
+
+    raw = _clean_listing_title(title)
+    if not raw:
+        return False
+    if _is_brand_plus_region(raw, brand):
+        return True
+    words = _title_tokens(raw)
+    if words and all(word in _CATEGORY_TITLE_WORDS for word in words):
+        return True
+    if _SLOGAN_TITLE_RE.search(raw) or "|" in raw or "·" in raw:
+        cleaned = strip_site_title_noise(raw, brand=brand)
+        if (
+            not cleaned
+            or cleaned.lower() == str(brand or "").strip().lower()
+            or _is_brand_plus_region(cleaned, brand)
+            or _SLOGAN_TITLE_RE.search(cleaned)
+            or (words and all(word in _CATEGORY_TITLE_WORDS for word in _title_tokens(cleaned)))
+        ):
+            return True
+        if cleaned == raw and _SLOGAN_TITLE_RE.search(raw):
+            return True
+    return False
+
+
+def usable_product_title(title: str, brand: str = "", fallback: str = "") -> str:
+    """A product name safe to show as the listing. A site title becomes the fallback, or nothing."""
+
+    cleaned = strip_site_title_noise(title, brand=brand)
+    if cleaned and not looks_like_site_title(title, brand) and not looks_like_site_title(cleaned, brand):
+        return cleaned
+    alternate = strip_site_title_noise(fallback, brand=brand)
+    if alternate and not looks_like_site_title(fallback, brand) and not looks_like_site_title(alternate, brand):
+        return alternate
+    return ""
+
+
+def price_label_is_placeholder(value: str) -> bool:
+    """True when a scrape stored a label such as 'Price' instead of an amount."""
+
+    text = re.sub(r"\s+", " ", str(value or "")).strip()
+    if not text:
+        return True
+    if re.search(r"\d", text):
+        return False
+    words = _title_tokens(text)
+    if not words:
+        return True
+    return all(word in _PLACEHOLDER_PRICE_WORDS for word in words)
+
+
 def usable_short_name(brand: str, short_name: str) -> str:
     """A deck subtitle that is not the brand, a region, or a product name."""
 
