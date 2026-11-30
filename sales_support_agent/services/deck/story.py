@@ -79,7 +79,7 @@ def _section_cover(payload: dict[str, Any], target_brand: str) -> str:
 def _section_market(payload: dict[str, Any]) -> str:
     text_fields = payload.get("text_fields", {}) or {}
     xray = payload.get("xray_report")
-    products = list(getattr(xray, "products", []) or [])[:5]
+    products = list(getattr(xray, "products", []) or [])
 
     parts = [
         "## Market & competitive landscape",
@@ -89,10 +89,17 @@ def _section_market(payload: dict[str, Any]) -> str:
     ]
 
     if products:
+        from sales_support_agent.services.deck.intelligence_v2 import unique_listings
+
+        shown = sorted(
+            unique_listings(products),
+            key=lambda product: float(getattr(product, "revenue", 0) or 0),
+            reverse=True,
+        )[:5]
         total_rev = getattr(xray, "total_revenue", 0.0) or 0.0
         parts.append("**Top 5 listings on the visible market set:**")
         parts.append("")
-        for product in products:
+        for product in shown:
             share = (
                 (product.revenue or 0.0) / total_rev * 100.0
                 if total_rev > 0 else 0.0

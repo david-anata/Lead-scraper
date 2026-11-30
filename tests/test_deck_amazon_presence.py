@@ -1158,6 +1158,284 @@ class DeckAmazonStatusTests(unittest.TestCase):
         self.assertNotIn("different niches", " ".join(result.warnings).lower())
         self.assertIn("underperform in Semi trailer", html)
 
+    def test_keyword_ranks_follow_the_asin_found_after_presence_lookup(self) -> None:
+        from sales_support_agent.services.deck import dataset as deck_dataset
+
+        xray = (
+            "Product Details,ASIN,URL,Image URL,Brand,Price  $,ASIN Revenue,ASIN Sales,BSR,Ratings,Review Count,Category\n"
+            "Kohree Semi Trailer Door Lock,B0KOHREE01,https://www.amazon.com/dp/B0KOHREE01,"
+            "https://m.media-amazon.com/images/I/kohree.jpg,Kohree,89.99,95000,700,2400,4.2,210,Door Locks\n"
+        ).encode()
+        cerebro = (
+            "Keyword Phrase,Search Volume,Position (Rank),Keyword Sales,B0FOUND001\n"
+            "semi trailer door lock,4200,22,100,4\n"
+        ).encode()
+        hero = EnrichedHeroProduct(
+            asin="",
+            candidate_asin="",
+            brand_name="Babaco Alarm Systems",
+            title="High Security Locks",
+            source_url="https://babaco.com",
+            description="Automatic high security locks for commercial vehicle doors.",
+            price="",
+            dimensions="",
+            image_url="https://babaco.com/wp-content/uploads/locks.png",
+            image_supported=True,
+            product_type="High Security Locks",
+            bsr=None,
+            rating=None,
+            review_count=None,
+            identity_source="website",
+            market_metrics_source="",
+            tags=(),
+            warnings=(),
+        )
+
+        def _deck(presence: AmazonPresence) -> str:
+            session_factory = create_session_factory("sqlite:///:memory:")
+            init_database(session_factory)
+            original = deck_dataset.reason_listing_recommendations
+            deck_dataset.reason_listing_recommendations = lambda **_kwargs: {"seo": [], "cro": [], "creative": []}
+            try:
+                with session_scope(session_factory) as session:
+                    service = DeckGenerationService(_build_settings(), session)
+                    service.product_research.enrich_target_product = lambda _target: hero  # type: ignore[method-assign]
+                    service.amazon_lookup = lambda *_args, **_kwargs: presence  # type: ignore[method-assign]
+                    service.generate_deck(
+                        target_product_input="https://babaco.com",
+                        brand_name="Babaco Alarm Systems",
+                        brand_website="https://babaco.com",
+                        category_label="Semi trailer and truck door locks",
+                        competitor_xray_csv_bytes=xray,
+                        cerebro_csv_bytes=cerebro,
+                        include_recommended_plan=False,
+                        growth_plan_inputs={},
+                    )
+            finally:
+                deck_dataset.reason_listing_recommendations = original
+            with session_scope(session_factory) as session:
+                run = session.execute(select(AutomationRun)).scalar_one()
+                return str((run.summary_json or {}).get("deck_html") or "")
+
+        found = _deck(
+            AmazonPresence(
+                status="present",
+                source="test",
+                listings=({"asin": "B0FOUND001", "title": "Babaco Trailer Door Lock", "brand": "Babaco"},),
+            )
+        )
+        self.assertIn("Target rank", found)
+        self.assertIn(">4<", found)
+        self.assertNotIn(">22<", found)
+        self.assertIn("Tracked ranking keywords", found)
+
+        missing = _deck(AmazonPresence(status="unknown", source="test", listings=()))
+        self.assertNotIn("Target rank", missing)
+        self.assertNotIn("Tracked ranking keywords", missing)
+        self.assertNotIn("Top-20 impression proxy", missing)
+
+    def test_babaco_rerun_uses_asin_revenue_store_products_and_launch_keywords(self) -> None:
+        """Run 3894: ASIN totals, variant merge, store catalog, launch keywords."""
+
+        from sales_support_agent.services.deck import dataset as deck_dataset
+        from sales_support_agent.services.helium10 import parse_xray_csv
+        from sales_support_agent.services.product_research import extract_storefront_products
+
+        header = (
+            "Product Details,ASIN,URL,Image URL,Brand,Price  $,"
+            "Parent Level Sales,ASIN Sales,Parent Level Revenue,ASIN Revenue,"
+            "BSR,Ratings,Review Count,Category\n"
+        )
+        rows = [
+            "Kohree RV Trailer Door Lock,B0KOHREE01,https://www.amazon.com/dp/B0KOHREE01,https://m.media-amazon.com/images/I/kohree.jpg,Kohree,24.99,1830,160,45753.31,4002.64,2400,4.2,210,Door Locks",
+            "Pomunty Puck Lock,B0POMUNTY1,https://www.amazon.com/dp/B0POMUNTY1,https://m.media-amazon.com/images/I/pomunty.jpg,Pomunty,29.14,338,54,9837.12,1564.82,3100,4.1,80,Door Locks",
+            "RVLock Compact Door Lock,B07HPF1M83,https://www.amazon.com/dp/B07HPF1M83,https://m.media-amazon.com/images/I/rvlock.jpg,RVLock,129.00,2600,2600,339000,339000,1200,4.4,640,Door Locks",
+            "($) RVLock Compact Door Lock,B07HPF1M83,https://www.amazon.com/dp/B07HPF1M83,https://m.media-amazon.com/images/I/rvlock.jpg,RVLock,129.00,2600,10,339000,1000,1200,4.4,640,Door Locks",
+            "($) ONNAIS Door Lock,B0ONNAIS01,https://www.amazon.com/dp/B0ONNAIS01,https://m.media-amazon.com/images/I/onnais.jpg,ONNAIS,119.00,1500,1500,186000,186000,1800,4.3,200,Door Locks",
+            "Equipment Lock Cargo Door,B005CIGVWQ,https://www.amazon.com/dp/B005CIGVWQ,https://m.media-amazon.com/images/I/equip1.jpg,EquipLock,129.00,171,90,90000,18000,800,4.6,90,Door Locks",
+            "Equipment Lock Cargo Door,B005CIGWD4,https://www.amazon.com/dp/B005CIGWD4,https://m.media-amazon.com/images/I/equip2.jpg,EquipLock,129.00,171,81,90000,16225.80,900,4.6,70,Door Locks",
+        ]
+        # 22 mid-price rows and 20 budget rows bring the organic set to 48.
+        # One mid-price row carries the remainder so ASIN revenue sums to $957,884
+        # and ASIN units sum to 7,949, including both Equipment Lock children.
+        for index in range(1, 22):
+            rows.append(
+                f"Semi trailer door lock filler {index},B0F{index:07d},https://www.amazon.com/dp/B0F{index:07d},"
+                f"https://m.media-amazon.com/images/I/fill{index}.jpg,Filler,129.00,112,112,10000,10000,5000,4.0,20,Door Locks"
+            )
+        rows.append(
+            "Semi trailer door lock filler 22,B0F0000022,https://www.amazon.com/dp/B0F0000022,"
+            "https://m.media-amazon.com/images/I/fill22.jpg,Filler,129.00,112,112,83090.74,83090.74,5000,4.0,20,Door Locks"
+        )
+        for index in range(23, 43):
+            rows.append(
+                f"Budget trailer lock {index},B0F{index:07d},https://www.amazon.com/dp/B0F{index:07d},"
+                f"https://m.media-amazon.com/images/I/budget{index}.jpg,Budget,40.00,50,50,5000,5000,9000,3.9,10,Door Locks"
+            )
+        xray = (header + "\n".join(rows) + "\n").encode()
+        report = parse_xray_csv(xray)
+        self.assertEqual(report.search_results_count, 48)
+        self.assertEqual(report.total_revenue, 957884)
+        self.assertEqual(report.total_units_sold, 7949)
+        self.assertIn("B07HPF1M83", {product.asin for product in report.products})
+        self.assertIn("B0ONNAIS01", {product.asin for product in report.products})
+        kohree = report.find_by_asin("B0KOHREE01")
+        pomunty = report.find_by_asin("B0POMUNTY1")
+        assert kohree is not None and pomunty is not None
+        self.assertEqual(kohree.revenue, 4002.64)
+        self.assertEqual(pomunty.revenue, 1564.82)
+        self.assertNotEqual(kohree.revenue, 45753.31)
+        from sales_support_agent.services.deck.intelligence_v2 import brand_shares, unique_listings
+
+        shown = unique_listings(report.products)
+        equipment = next(product for product in shown if product.asin == "B005CIGVWQ")
+        self.assertAlmostEqual(equipment.revenue or 0, 34225.80)
+        self.assertAlmostEqual(equipment.units_sold or 0, 171)
+        self.assertFalse(any(product.asin == "B005CIGWD4" for product in shown))
+        shares = brand_shares(report.products)
+        self.assertAlmostEqual(sum(row.revenue for row in shares), 957884)
+        equip_share = next(row for row in shares if row.brand == "EquipLock")
+        self.assertEqual(equip_share.listings, 2)
+        self.assertAlmostEqual(equip_share.revenue, 34225.80)
+        band = next(item for item in report.price_band_distribution or [] if item.label == "$100-149")
+        self.assertEqual(band.count, 26)
+        cerebro = (
+            "Keyword Phrase,Search Volume,Position (Rank),Keyword Sales,B0KOHREE01\n"
+            "door locks for front door,8000,3,100,5\n"
+            "door safety locks from inside,6000,4,80,8\n"
+            "semi trailer door lock,4200,12,300,2\n"
+            "truck door lock,1800,15,120,6\n"
+        ).encode()
+        store_html = """
+        <div class="bab_wp_cat">
+          <img src="">
+          <h2>No Photo</h2>
+          <p>Missing.</p>
+          <a href="https://babaco.com/product-category/none/">Explore</a>
+        </div>
+        <div class="bab_wp_cat">
+          <img src="https://babaco.com/product-category/locks/">
+          <h2>Category Page</h2>
+          <p>Not a file.</p>
+          <a href="https://babaco.com/product-category/locks/">Explore</a>
+        </div>
+        <div class="bab_wp_cat">
+          <img src="https://babaco.com/wp-content/uploads/2022/02/babaco-prodcat-locks.png">
+          <h2>High Security Locks</h2>
+          <p>Automatic high security locks for commercial vehicle doors.</p>
+          <a href="https://babaco.com/product-category/locks/">Explore</a>
+        </div>
+        <div class="bab_wp_cat">
+          <img src="https://babaco.com/wp-content/uploads/2022/02/babaco-prodcat-seals.png">
+          <h2>Seals</h2>
+          <p>Trailer door seals.</p>
+          <a href="https://babaco.com/product-category/seals/">Explore</a>
+        </div>
+        """
+        catalog = extract_storefront_products(store_html, "https://babaco.com")
+        self.assertEqual([item["name"] for item in catalog], ["High Security Locks", "Seals"])
+        self.assertTrue(catalog[0]["image_url"].endswith("babaco-prodcat-locks.png"))
+        self.assertTrue(all(item["image_url"].endswith(".png") for item in catalog))
+        self.assertNotIn("https://babaco.com/product-category/locks/", [item["image_url"] for item in catalog])
+        from sales_support_agent.services import product_research as product_research_module
+
+        class _Page:
+            text = store_html
+
+            def raise_for_status(self) -> None:
+                return None
+
+        original_get = product_research_module.requests.get
+        product_research_module.requests.get = lambda *_args, **_kwargs: _Page()  # type: ignore[method-assign]
+        try:
+            page = product_research_module._fetch_generic_page_data("https://babaco.com")
+        finally:
+            product_research_module.requests.get = original_get  # type: ignore[method-assign]
+        self.assertEqual(page["title"], "High Security Locks")
+        self.assertTrue(page["image_supported"])
+        self.assertTrue(page["image_url"].endswith("babaco-prodcat-locks.png"))
+        self.assertNotEqual(page["image_url"].rstrip("/"), "https://babaco.com")
+
+        def reasoned(**_kwargs: object) -> dict[str, list[str]]:
+            return {"seo": [], "cro": [], "creative": []}
+
+        session_factory = create_session_factory("sqlite:///:memory:")
+        init_database(session_factory)
+        hero = EnrichedHeroProduct(
+            asin="",
+            candidate_asin="",
+            brand_name="Babaco Alarm Systems",
+            title=catalog[0]["name"],
+            source_url="https://babaco.com",
+            description=catalog[0]["description"],
+            price="",
+            dimensions="",
+            image_url=catalog[0]["image_url"],
+            image_supported=True,
+            product_type="High Security Locks",
+            bsr=None,
+            rating=None,
+            review_count=None,
+            identity_source="website",
+            market_metrics_source="",
+            tags=(),
+            warnings=(),
+        )
+        presence = AmazonPresence(status="unknown", source="unattributed")
+        original = deck_dataset.reason_listing_recommendations
+        deck_dataset.reason_listing_recommendations = reasoned
+        try:
+            with session_scope(session_factory) as session:
+                service = DeckGenerationService(_build_settings(), session)
+                service.product_research.enrich_target_product = lambda _target: hero  # type: ignore[method-assign]
+                service.amazon_lookup = lambda *_args, **_kwargs: presence  # type: ignore[method-assign]
+                result = service.generate_deck(
+                    target_product_input="https://babaco.com",
+                    brand_name="Babaco Alarm Systems",
+                    brand_website="https://babaco.com",
+                    category_label="Semi trailer and truck door locks (Amazon US search: semi trailer door lock)",
+                    competitor_xray_csv_bytes=xray,
+                    cerebro_csv_bytes=cerebro,
+                    include_recommended_plan=True,
+                    growth_plan_inputs={},
+                )
+        finally:
+            deck_dataset.reason_listing_recommendations = original
+        with session_scope(session_factory) as session:
+            run = session.execute(select(AutomationRun)).scalar_one()
+            html = str((run.summary_json or {}).get("deck_html") or "")
+        self.assertTrue(result.content_gate_passed, result.content_gate_findings)
+        self.assertEqual(html.count("Built from the brand store."), 1)
+        self.assertIn("$4,002.64", html)
+        self.assertIn("$1,564.82", html)
+        self.assertNotIn("$45,753.31", html)
+        self.assertNotIn("$9,837.12", html)
+        self.assertIn("$339,000.00", html)
+        self.assertIn("$186,000.00", html)
+        self.assertIn("B005CIGVWQ", html)
+        self.assertNotIn("B005CIGWD4", html)
+        self.assertIn("$34,225.80", html)
+        self.assertNotIn("$90,000.00", html)
+        self.assertNotIn("$18,000.00", html)
+        self.assertIn("$100-149", html)
+        self.assertIn("48 comparable listings", html)
+        self.assertIn("$957,884.00", html)
+        self.assertIn("7,949", html)
+        self.assertIn("High Security Locks", html)
+        self.assertIn("babaco-prodcat-locks.png", html)
+        self.assertNotIn("No image", html)
+        self.assertNotIn("Unavailable", html)
+        self.assertNotIn("Babaco Alarm Systems' product", html)
+        self.assertNotIn("the launch product", html)
+        self.assertNotIn("The current the niche", html)
+        self.assertIn("The current niche market", html)
+        self.assertNotIn("Tracked ranking keywords", html)
+        self.assertNotIn("Top-20 impression proxy", html)
+        self.assertNotIn("the target currently ranks", html)
+        self.assertNotIn("door locks for front door", html)
+        self.assertNotIn("door safety locks from inside", html)
+        self.assertIn("semi trailer door lock", html.lower())
+
     def test_inferred_category_does_not_hide_a_keyword_mismatch(self) -> None:
         """A breast-milk cooler site with hair-growth keywords must still warn.
 

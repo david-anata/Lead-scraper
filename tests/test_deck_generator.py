@@ -1397,12 +1397,14 @@ class DeckRoutingTests(unittest.TestCase):
         )
         self.assertEqual(detect_csv_kind(multi_brand), "competitor_xray")
 
-    def test_xray_parser_prefers_parent_level_sales(self) -> None:
-        """PR43: parser reads Parent Level Sales/Revenue when present, falls
-        back to ASIN-level for older Xray exports that don't expose parent
-        columns. The 8x undercount on multi-variant brands (5,886 brand-wide
-        units read as 700 single-variant units) was the root cause of the
-        '53 sessions today' bug on the Northstar deck."""
+    def test_xray_parser_uses_asin_revenue_and_keeps_parent_for_variants(self) -> None:
+        """Market totals use ASIN revenue and ASIN sales.
+
+        Parent Level Revenue is repeated on every size variant and, on the
+        Babaco export, was several times the ASIN's own revenue. Parent
+        figures stay on the product so display can merge those variants.
+        Older exports with no parent columns still read the ASIN columns.
+        """
         from sales_support_agent.services.helium10 import parse_xray_csv
 
         # New-format Xray with both Parent Level and ASIN Sales columns.
@@ -1414,8 +1416,10 @@ class DeckRoutingTests(unittest.TestCase):
             b'Northstar,24.99,5886,700,191533,29045,8903,4.2,2950\n'
         )
         report = parse_xray_csv(new_format)
-        self.assertEqual(report.products[0].units_sold, 5886.0)
-        self.assertEqual(report.products[0].revenue, 191533.0)
+        self.assertEqual(report.products[0].units_sold, 700.0)
+        self.assertEqual(report.products[0].revenue, 29045.0)
+        self.assertEqual(report.products[0].parent_units, 5886.0)
+        self.assertEqual(report.products[0].parent_revenue, 191533.0)
 
         # Legacy Xray with no Parent Level columns → falls back to ASIN.
         legacy_format = (
@@ -1427,6 +1431,269 @@ class DeckRoutingTests(unittest.TestCase):
         report = parse_xray_csv(legacy_format)
         self.assertEqual(report.products[0].units_sold, 500.0)
         self.assertEqual(report.products[0].revenue, 4995.0)
+
+    def test_sponsored_row_does_not_overwrite_organic_metrics_during_merge(self) -> None:
+        from sales_support_agent.services.helium10 import parse_xray_csv, parse_xray_csvs
+
+        header = (
+            "Product Details,ASIN,URL,Image URL,Brand,Price  $,"
+            "ASIN Revenue,ASIN Sales,BSR,Ratings,Review Count\n"
+        )
+        organic = (
+            "Organic Lock,B0ORG25001,https://www.amazon.com/dp/B0ORG25001,"
+            "https://example.com/a.jpg,Acme,25,2500,20,100,4.2,10\n"
+        )
+        sponsored = (
+            "($) Organic Lock Sponsored Placement,B0ORG25001,https://www.amazon.com/dp/B0ORG25001,"
+            "https://example.com/a.jpg,Acme,25,9000,80,100,4.2,10\n"
+        )
+        single = parse_xray_csv((header + organic + sponsored).encode())
+        merged = parse_xray_csvs([(header + sponsored).encode(), (header + organic).encode()])
+        self.assertEqual(single.total_revenue, 2500)
+        self.assertEqual(merged.total_revenue, 2500)
+        self.assertEqual(merged.products[0].revenue, 2500)
+        self.assertFalse(merged.products[0].title.startswith("($)"))
+        self.assertIn("Organic Lock", merged.products[0].title)
+        self.assertNotIn("Sponsored", merged.products[0].title)
+
+    def test_parent_fallback_is_counted_once_and_genuine_asin_amounts_still_sum(self) -> None:
+        from sales_support_agent.services.helium10 import parse_xray_csv
+
+        header = (
+            "Product Details,ASIN,URL,Image URL,Brand,Price  $,"
+            "Parent Level Sales,ASIN Sales,Parent Level Revenue,ASIN Revenue,"
+            "BSR,Ratings,Review Count\n"
+        )
+        blank_children = (
+            "Child A,B0BLANK001,https://www.amazon.com/dp/B0BLANK001,https://example.com/a.jpg,"
+            "Acme,10,100,,2500,,1000,4.0,5\n"
+            "Child B,B0BLANK002,https://www.amazon.com/dp/B0BLANK002,https://example.com/b.jpg,"
+            "Acme,10,100,,2500,,1100,4.0,6\n"
+        )
+        blank = parse_xray_csv((header + blank_children).encode())
+        self.assertEqual(blank.search_results_count, 2)
+        self.assertEqual(blank.total_revenue, 2500)
+        self.assertEqual(blank.total_units_sold, 100)
+
+        mixed = (
+            "Child A,B0MIXED001,https://www.amazon.com/dp/B0MIXED001,https://example.com/a.jpg,"
+            "Acme,10,100,10,2500,400,1000,4.0,5\n"
+            "Child B,B0MIXED002,https://www.amazon.com/dp/B0MIXED002,https://example.com/b.jpg,"
+            "Acme,10,100,,2500,,1100,4.0,6\n"
+        )
+        mixed_report = parse_xray_csv((header + mixed).encode())
+        # The parent figure already includes the populated child, so the
+        # total is the parent amount, not parent plus that child.
+        self.assertEqual(mixed_report.total_revenue, 2500)
+        self.assertEqual(mixed_report.total_units_sold, 100)
+
+        split_sales = (
+            "Child A,B0SPLIT001,https://www.amazon.com/dp/B0SPLIT001,https://example.com/a.jpg,"
+            "Acme,10,100,,5000,400,1000,4.0,5\n"
+            "Child B,B0SPLIT002,https://www.amazon.com/dp/B0SPLIT002,https://example.com/b.jpg,"
+            "Acme,10,100,,5000,600,1100,4.0,6\n"
+        )
+        split_report = parse_xray_csv((header + split_sales).encode())
+        self.assertEqual(split_report.total_revenue, 1000)
+        self.assertEqual(split_report.total_units_sold, 100)
+        from sales_support_agent.services.deck.intelligence_v2 import unique_listings
+
+        shown = unique_listings(split_report.products)
+        self.assertEqual(len(shown), 1)
+        self.assertEqual(shown[0].units_sold, 100)
+        self.assertEqual(shown[0].revenue, 1000)
+
+        genuine = (
+            "Child A,B0REAL0001,https://www.amazon.com/dp/B0REAL0001,https://example.com/a.jpg,"
+            "Acme,10,999,15,999,200,1000,4.0,5\n"
+            "Child B,B0REAL0002,https://www.amazon.com/dp/B0REAL0002,https://example.com/b.jpg,"
+            "Acme,10,999,25,999,300,1100,4.0,6\n"
+        )
+        genuine_report = parse_xray_csv((header + genuine).encode())
+        self.assertEqual(genuine_report.total_revenue, 500)
+        self.assertEqual(genuine_report.total_units_sold, 40)
+        genuine_shown = unique_listings(genuine_report.products)
+        self.assertEqual(len(genuine_shown), 1)
+        self.assertEqual(genuine_shown[0].revenue, 500)
+        self.assertEqual(genuine_shown[0].units_sold, 40)
+
+    def test_brand_sessions_match_the_product_row_and_count_a_parent_fallback_once(self) -> None:
+        from types import SimpleNamespace
+
+        from sales_support_agent.services.deck.rendering import _aggregate_brands, _estimated_sessions
+
+        priced = SimpleNamespace(
+            asin="B0SESS0001",
+            brand="Acme",
+            revenue=1500.0,
+            price=10.0,
+            units_sold=None,
+            parent_revenue=None,
+            parent_units=None,
+            revenue_is_parent_fallback=False,
+            units_is_parent_fallback=False,
+            bsr=None,
+            image_url="",
+            title="Priced lock",
+        )
+        brand = _aggregate_brands([priced])[0]
+        self.assertEqual(_estimated_sessions(priced), 1000)
+        self.assertEqual(brand["estimated_sessions"], 1000)
+
+        def _child(asin: str) -> SimpleNamespace:
+            return SimpleNamespace(
+                asin=asin,
+                brand="Acme",
+                revenue=2500.0,
+                price=25.0,
+                units_sold=100.0,
+                parent_revenue=2500.0,
+                parent_units=100.0,
+                revenue_is_parent_fallback=True,
+                units_is_parent_fallback=True,
+                bsr=None,
+                image_url="",
+                title="Parent child",
+            )
+
+        children = [_child("B0FALL0001"), _child("B0FALL0002")]
+        grouped = _aggregate_brands(children)[0]
+        self.assertEqual(grouped["estimated_sessions"], _estimated_sessions(children[0]))
+        self.assertEqual(grouped["estimated_sessions"], int(round(100 / 0.15)))
+
+        def _unbranded(asin: str) -> SimpleNamespace:
+            return SimpleNamespace(
+                asin=asin,
+                brand="",
+                parent_asin="B0PARENT01",
+                revenue=2500.0,
+                price=25.0,
+                units_sold=100.0,
+                parent_revenue=2500.0,
+                parent_units=100.0,
+                revenue_is_parent_fallback=True,
+                units_is_parent_fallback=True,
+                bsr=None,
+                image_url="",
+                title="Unbranded child",
+            )
+
+        one = _unbranded("B0NONE0001")
+        unbranded = _aggregate_brands([one])[0]
+        self.assertEqual(unbranded["brand"], "Unbranded")
+        self.assertEqual(unbranded["estimated_sessions"], _estimated_sessions(one))
+        self.assertEqual(unbranded["estimated_sessions"], 667)
+        pair = _aggregate_brands([_unbranded("B0NONE0001"), _unbranded("B0NONE0002")])[0]
+        self.assertEqual(pair["estimated_sessions"], 667)
+
+    def test_figure_groups_keep_known_brands_and_parent_asin_stays_shared(self) -> None:
+        from types import SimpleNamespace
+
+        from sales_support_agent.services.deck.intelligence_v2 import unique_listings
+        from sales_support_agent.services.helium10 import brand_totals, total_for_field
+
+        def _row(asin: str, brand: str, *, parent_asin: str = "") -> SimpleNamespace:
+            return SimpleNamespace(
+                asin=asin,
+                brand=brand,
+                parent_asin=parent_asin,
+                revenue=2500.0,
+                units_sold=100.0,
+                parent_revenue=2500.0,
+                parent_units=100.0,
+                revenue_is_parent_fallback=True,
+                units_is_parent_fallback=True,
+            )
+
+        separate = [_row("B0ACME0001", "Acme"), _row("B0OTHER001", "Other")]
+        self.assertEqual(total_for_field(separate, "units"), 200)
+        self.assertEqual(total_for_field(separate, "revenue"), 5000)
+        self.assertEqual(brand_totals(separate, "revenue"), {"Acme": 2500.0, "Other": 2500.0})
+        shown = unique_listings(separate)
+        self.assertEqual({row.asin for row in shown}, {"B0ACME0001", "B0OTHER001"})
+
+        blank_pair = [_row("B0BLANK101", ""), _row("B0BLANK102", "Unbranded")]
+        self.assertEqual(total_for_field(blank_pair, "units"), 100)
+        self.assertEqual(total_for_field(blank_pair, "revenue"), 2500)
+        self.assertEqual(len(unique_listings(blank_pair)), 1)
+
+        shared = [
+            _row("B0SHARE001", "", parent_asin="B0PARENT01"),
+            _row("B0SHARE002", "Acme", parent_asin="B0PARENT01"),
+        ]
+        self.assertEqual(total_for_field(shared, "units"), 100)
+        self.assertEqual(total_for_field(shared, "revenue"), 2500)
+        self.assertEqual(brand_totals(shared, "revenue"), {"Acme": 2500.0})
+        self.assertEqual(len(unique_listings(shared)), 1)
+
+    def test_brand_figures_resolve_the_parent_group_before_the_brand(self) -> None:
+        from types import SimpleNamespace
+
+        from sales_support_agent.services.deck.intelligence_v2 import brand_shares, build_findings, unique_listings
+        from sales_support_agent.services.deck.rendering import _aggregate_brands
+        from sales_support_agent.services.helium10 import brand_totals, total_for_field
+
+        def _row(
+            asin: str,
+            brand: str,
+            *,
+            revenue: float,
+            units: float,
+            parent_asin: str = "",
+            revenue_fallback: bool = True,
+            units_fallback: bool = True,
+        ) -> SimpleNamespace:
+            return SimpleNamespace(
+                asin=asin,
+                brand=brand,
+                parent_asin=parent_asin,
+                revenue=revenue,
+                units_sold=units,
+                parent_revenue=2500.0,
+                parent_units=100.0,
+                revenue_is_parent_fallback=revenue_fallback,
+                units_is_parent_fallback=units_fallback,
+                title=asin,
+                price_label="$10",
+                revenue_label=f"${revenue:,.2f}",
+                bsr_label="",
+            )
+
+        mixed = [
+            _row("B0ACME0400", "Acme", revenue=400.0, units=10.0, parent_asin="B0PARENT01", revenue_fallback=False, units_fallback=False),
+            _row("B0BLANK250", "", revenue=2500.0, units=100.0, parent_asin="B0PARENT01"),
+        ]
+        self.assertEqual(total_for_field(mixed, "revenue"), 2500)
+        self.assertEqual(brand_totals(mixed, "revenue"), {"Acme": 2500.0})
+        shares = brand_shares(mixed)
+        self.assertEqual([(row.brand, row.revenue, row.share) for row in shares], [("Acme", 2500.0, 100.0)])
+        buckets = _aggregate_brands(mixed)
+        self.assertEqual([bucket["brand"] for bucket in buckets], ["Acme"])
+        self.assertEqual(buckets[0]["total_revenue"], 2500.0)
+        shown = unique_listings(mixed)
+        self.assertEqual(len(shown), 1)
+        self.assertEqual(shown[0].brand, "Acme")
+        self.assertEqual(shown[0].revenue, 2500.0)
+        findings = build_findings({"xray_report": SimpleNamespace(products=mixed, total_revenue=2500.0)})
+        self.assertIn("Acme holds 100%", findings[0]["headline"])
+
+        separate = [
+            _row("B0ACME0001", "Acme", revenue=2500.0, units=100.0),
+            _row("B0OTHER001", "Other", revenue=2500.0, units=100.0),
+        ]
+        self.assertEqual(total_for_field(separate, "units"), 200)
+        self.assertEqual(total_for_field(separate, "revenue"), 5000)
+        self.assertEqual(brand_totals(separate, "revenue"), {"Acme": 2500.0, "Other": 2500.0})
+        self.assertEqual({row.asin for row in unique_listings(separate)}, {"B0ACME0001", "B0OTHER001"})
+
+        def _sums_match(products: list[SimpleNamespace]) -> None:
+            self.assertAlmostEqual(sum(brand_totals(products, "revenue").values()), total_for_field(products, "revenue"))
+            self.assertAlmostEqual(sum(brand_totals(products, "units").values()), total_for_field(products, "units"))
+            self.assertAlmostEqual(sum(row.revenue for row in brand_shares(products)), total_for_field(products, "revenue"))
+
+        _sums_match(mixed)
+        _sums_match(separate)
+        _sums_match(mixed + separate)
 
     def test_competitor_table_dedupes_by_parent_brand_and_units(self) -> None:
         """PR43: competitor Xrays often include the same parent SKU multiple
@@ -1464,15 +1731,13 @@ class DeckRoutingTests(unittest.TestCase):
         self.assertEqual(deduped[0].asin, "B0DWVHD39N")
 
     def test_xray_totals_dedupe_parent_listings(self) -> None:
-        """PR45: total_units_sold and total_revenue must dedupe parent
-        listings before summing. After PR43 the parser reads Parent Level
-        Sales/Revenue, but those values repeat IDENTICALLY on every child
-        row of a multi-variant listing. Without dedupe a 6-flavor brand
-        with 5,886 parent units gets summed as 35,316 (6×) — and the
-        Units Sold tile inflates accordingly.
+        """Totals sum ASIN sales and ASIN revenue, one row per ASIN.
 
-        Also asserts distinct_brand_count is the brand count, not the row
-        count — the "top N brands" label should reflect actual brands."""
+        Parent-level figures are not the market total. In this fixture the
+        ASIN rows of a parent add up to the old parent total, so the sum
+        stays 8,886 units and $212,150, while each row keeps its own ASIN
+        revenue instead of the repeated parent figure.
+        """
         from sales_support_agent.services.helium10 import parse_xray_csv
 
         # Brand A has 3 variants of one parent (5,886 / $147,150 each).
@@ -1500,7 +1765,8 @@ class DeckRoutingTests(unittest.TestCase):
         report = parse_xray_csv(csv_data)
         # 6 raw rows survive parsing.
         self.assertEqual(len(report.products), 6)
-        # But totals dedupe to per-parent-listing.
+        self.assertEqual(report.products[0].revenue, 50000.0)
+        self.assertNotEqual(report.products[0].revenue, 147150.0)
         self.assertEqual(report.total_units_sold, 8886.0)
         self.assertEqual(report.total_revenue, 212150.0)
         # And brand count is distinct brands, not row count.
@@ -2176,6 +2442,41 @@ class CategoryAwareCopyTests(unittest.TestCase):
             reference_text=self.TITLE + " Beaded Earrings",
         )
         self.assertEqual(kept, ["beaded earrings", "hoop earrings"])
+
+    def test_brand_tokens_are_not_required_settings(self) -> None:
+        from sales_support_agent.services.deck.dataset import niche_keyword_phrases
+
+        kept = niche_keyword_phrases(
+            ["door locks", "security door locks", "padlock"],
+            reference_text="Acme Security Door Locks",
+            brand_name="Acme",
+            domain="https://acme-security.example",
+        )
+        self.assertEqual(kept, ["door locks", "security door locks"])
+        # The brand itself is a setting word. Strip it before requiring a setting.
+        branded_setting = niche_keyword_phrases(
+            ["door locks", "trailer door lock"],
+            reference_text="Trailer Co Security Door Locks",
+            brand_name="Trailer Co",
+            domain="https://trailerco.com",
+        )
+        self.assertIn("door locks", branded_setting)
+
+    def test_a_real_setting_still_drops_a_neighbouring_niche(self) -> None:
+        from sales_support_agent.services.deck.dataset import niche_keyword_phrases
+
+        kept = niche_keyword_phrases(
+            [
+                "door locks for front door",
+                "door safety locks from inside",
+                "semi trailer door lock",
+                "truck door lock",
+            ],
+            reference_text="Semi trailer and truck door locks (Amazon US search: semi trailer door lock)",
+            brand_name="Babaco Alarm Systems",
+            domain="https://babaco.com",
+        )
+        self.assertEqual(kept, ["semi trailer door lock", "truck door lock"])
 
     def test_ingredient_wording_only_for_ingredient_categories(self) -> None:
         from sales_support_agent.services.deck.dataset import _build_cro_recommendations, _build_creative_recommendations

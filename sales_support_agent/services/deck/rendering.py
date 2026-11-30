@@ -99,7 +99,7 @@ def _render_keyword_table(rows: list[list[str]]) -> str:
         for row in body
     )
     return f"<thead><tr>{header_html}</tr></thead><tbody>{body_html}</tbody>"
-def _render_cerebro_rank_summary(cerebro_report: Helium10CerebroReport | None) -> str:
+def _render_cerebro_rank_summary(cerebro_report: Helium10CerebroReport | None, target_asin: str = "") -> str:
     """PR34: redesigned ranking-path renderer. Each rank bucket gets a
     horizontal bar (sky-deep on track), the keyword count + search-volume
     proxy aligned right. Reads as a stacked-bar instead of a bulleted list."""
@@ -113,8 +113,10 @@ def _render_cerebro_rank_summary(cerebro_report: Helium10CerebroReport | None) -
         # Position 0, a missing rank, and any rank past 50 share this bucket.
         ("Not ranked in top 50", "miss", 0, 0),
     ]
+    from sales_support_agent.services.deck.dataset import _resolved_keyword_rank
+
     for keyword in cerebro_report.keywords:
-        rank = keyword.target_rank
+        rank = _resolved_keyword_rank(keyword, target_asin)
         volume = keyword.search_volume or 0
         if rank is not None and 1 <= rank <= 5:
             i = 0
@@ -272,19 +274,59 @@ def _render_niche_summary_row(product: XrayProduct, total_revenue: float) -> str
     )
 
 
-def _aggregate_brands(products: list[Any]) -> list[dict[str, Any]]:
-    """Group XrayProducts by brand. Returns list of dicts ordered by total
-    revenue descending. Each dict has: brand, listing_count, total_revenue,
-    revenue_label, best_bsr, image_url, top_title."""
-    by_brand: dict[str, dict[str, Any]] = {}
-    from sales_support_agent.services.deck.intelligence_v2 import unique_listings
+def _session_views(products: list[Any]) -> list[Any]:
+    """One session fact per listing, marked when it came from a parent fallback.
 
-    # Count each listing once; variant rows repeated parent revenue and pushed
-    # brand share past 100% (run 1607: Drift 113.1%).
-    for product in unique_listings(products):
-        brand_key = (getattr(product, "brand", "") or "Unbranded").strip() or "Unbranded"
-        revenue = getattr(product, "revenue", 0.0) or 0.0
-        bsr = getattr(product, "bsr", None)
+    The product row uses units / 0.15, then revenue / price / 0.15. A parent
+    unit or revenue figure copied onto every child is the same session number,
+    so the brand total must count it once.
+    """
+
+    from types import SimpleNamespace
+
+    views: list[Any] = []
+    for product in products:
+        units = float(getattr(product, "units_sold", 0) or 0)
+        has_units = units > 0
+        units_fallback = has_units and bool(getattr(product, "units_is_parent_fallback", False))
+        revenue_fallback = (not has_units) and bool(getattr(product, "revenue_is_parent_fallback", False))
+        fallback = units_fallback or revenue_fallback
+        parent_sessions = None
+        if units_fallback and getattr(product, "parent_units", None):
+            parent_sessions = float(product.parent_units) / 0.15
+        elif revenue_fallback and getattr(product, "parent_revenue", None) and getattr(product, "price", None):
+            price = float(product.price or 0)
+            if price > 0:
+                parent_sessions = (float(product.parent_revenue) / price) / 0.15
+        own = _estimated_sessions(product) or 0
+        views.append(
+            SimpleNamespace(
+                asin=getattr(product, "asin", ""),
+                brand=getattr(product, "brand", ""),
+                parent_asin=getattr(product, "parent_asin", ""),
+                parent_units=getattr(product, "parent_units", None),
+                parent_revenue=getattr(product, "parent_revenue", None),
+                sessions=own,
+                sessions_is_parent_fallback=fallback,
+                parent_sessions=parent_sessions,
+            )
+        )
+    return views
+
+
+def _aggregate_brands(products: list[Any]) -> list[dict[str, Any]]:
+    """Group XrayProducts by the brand that owns each resolved parent group.
+
+    Revenue and sessions come from ``brand_totals``. Listing count, price,
+    and BSR follow the same assignment, so a blank sibling rolls into the
+    group's known brand instead of an empty Unbranded row.
+    """
+    by_brand: dict[str, dict[str, Any]] = {}
+    from sales_support_agent.services.deck.intelligence_v2 import asin_listings
+    from sales_support_agent.services.helium10 import brand_assignments, brand_totals
+
+    listed = asin_listings(products)
+    for brand_key, members in brand_assignments(listed):
         bucket = by_brand.setdefault(
             brand_key,
             {
@@ -300,22 +342,25 @@ def _aggregate_brands(products: list[Any]) -> list[dict[str, Any]]:
                 "estimated_sessions": 0,
             },
         )
-        bucket["listing_count"] += 1
-        bucket["total_revenue"] += revenue
-        price = getattr(product, "price", None)
-        if price is not None and price > 0:
-            bucket["price_total"] += price
-            bucket["price_count"] += 1
-        sessions = _estimated_sessions(product)
-        if sessions is not None:
-            bucket["estimated_sessions"] += sessions
-        if bsr is not None and (bucket["best_bsr"] is None or bsr < bucket["best_bsr"]):
-            bucket["best_bsr"] = bsr
-        # Track the brand's top listing for the thumbnail/title preview.
-        if revenue > bucket["top_revenue"]:
-            bucket["top_revenue"] = revenue
-            bucket["image_url"] = getattr(product, "image_url", "") or ""
-            bucket["top_title"] = getattr(product, "title", "") or ""
+        for product in members:
+            revenue = float(getattr(product, "revenue", 0.0) or 0.0)
+            bsr = getattr(product, "bsr", None)
+            bucket["listing_count"] += 1
+            price = getattr(product, "price", None)
+            if price is not None and price > 0:
+                bucket["price_total"] += price
+                bucket["price_count"] += 1
+            if bsr is not None and (bucket["best_bsr"] is None or bsr < bucket["best_bsr"]):
+                bucket["best_bsr"] = bsr
+            if revenue > bucket["top_revenue"]:
+                bucket["top_revenue"] = revenue
+                bucket["image_url"] = getattr(product, "image_url", "") or ""
+                bucket["top_title"] = getattr(product, "title", "") or ""
+    revenue_by_brand = brand_totals(listed, "revenue")
+    sessions_by_brand = brand_totals(_session_views(listed), "sessions")
+    for brand_key, bucket in by_brand.items():
+        bucket["total_revenue"] = revenue_by_brand.get(brand_key, 0.0)
+        bucket["estimated_sessions"] = int(round(sessions_by_brand.get(brand_key, 0.0)))
     return sorted(by_brand.values(), key=lambda r: r["total_revenue"], reverse=True)
 
 
@@ -359,6 +404,11 @@ def _render_niche_summary_brand_row(
         f"<td class='num-col'>{share:.1f}%</td>"
         "</tr>"
     )
+def _comparison_value_present(value: str) -> bool:
+    cleaned = str(value or "").strip().lower()
+    return bool(cleaned) and cleaned not in {"n/a", "na", "unavailable", "unknown"}
+
+
 def _render_target_comparison_table(target: dict[str, Any], best_seller: XrayProduct | None, missing_image_asset: str = "") -> str:
     comparison_mode = str(target.get("comparison_mode", "") or "")
     launch_mode = comparison_mode == "concept_only"
@@ -371,15 +421,19 @@ def _render_target_comparison_table(target: dict[str, Any], best_seller: XrayPro
     target_revenue_number = _coerce_number(str(target.get("revenue", "") or ""))
     target_rating_number = _coerce_number(str(target.get("rating", "") or ""))
     target_reviews_number = _coerce_number(str(target.get("review_count", "") or ""))
+    listing_title = str(target.get("title", "") or "")
+    if not listing_title.strip():
+        listing_title = "Store product" if launch_mode else "Target listing"
     rows = [
         (
             "Listing",
             _render_comparison_listing_cell(
                 image_url=str(target.get("image_url", "") or ""),
-                title=_trim_text(str(target.get("title", "") or ("Target product" if launch_mode else "Target listing")), 40),
+                title=_trim_text(listing_title, 40),
                 brand=str(target.get("brand_name", "") or "Prospect brand"),
                 emphasized=True,
                 missing_image_asset=missing_image_asset,
+                hide_missing_label=launch_mode,
             ),
             _render_comparison_listing_cell(
                 image_url=str(best_seller.image_url or "") if best_seller else "",
@@ -387,22 +441,27 @@ def _render_target_comparison_table(target: dict[str, Any], best_seller: XrayPro
                 brand=str(best_seller.brand or "Benchmark") if best_seller else "Benchmark",
                 emphasized=False,
                 missing_image_asset=missing_image_asset,
+                hide_missing_label=launch_mode,
             ),
         ),
+    ]
+    metric_rows = [
         (
             "Price",
+            str(target.get("price", "") or ""),
             _render_target_metric(
                 str(target.get("price", "") or ""),
                 target_price_number,
                 best_seller.price if best_seller else None,
                 inverse=False,
-                missing_reason="Unavailable from the target page.",
+                missing_reason="" if launch_mode else "Unavailable from the target page.",
                 unit="currency",
             ),
             _render_plain_metric(best_seller.price_label if best_seller else "n/a"),
         ),
         (
             "BSR",
+            str(target.get("bsr", "") or ""),
             _render_target_metric(
                 str(target.get("bsr", "") or ""),
                 target_bsr_number,
@@ -415,6 +474,7 @@ def _render_target_comparison_table(target: dict[str, Any], best_seller: XrayPro
         ),
         (
             "Revenue",
+            str(target.get("revenue", "") or ""),
             _render_target_metric(
                 str(target.get("revenue", "") or ""),
                 target_revenue_number,
@@ -427,6 +487,7 @@ def _render_target_comparison_table(target: dict[str, Any], best_seller: XrayPro
         ),
         (
             "Rating",
+            str(target.get("rating", "") or ""),
             _render_target_metric(
                 str(target.get("rating", "") or ""),
                 target_rating_number,
@@ -439,6 +500,7 @@ def _render_target_comparison_table(target: dict[str, Any], best_seller: XrayPro
         ),
         (
             "Reviews",
+            str(target.get("review_count", "") or ""),
             _render_target_metric(
                 str(target.get("review_count", "") or ""),
                 target_reviews_number,
@@ -453,13 +515,18 @@ def _render_target_comparison_table(target: dict[str, Any], best_seller: XrayPro
         ),
         (
             "Dims",
+            str(target.get("dimensions", "") or ""),
             _render_target_plain_metric(
                 str(target.get("dimensions", "") or ""),
-                missing_reason="Unavailable from the target page.",
+                missing_reason="" if launch_mode else "Unavailable from the target page.",
             ),
-            _render_plain_metric(str(best_seller.dimensions or "Unavailable") if best_seller else "Unavailable"),
+            _render_plain_metric(str(best_seller.dimensions or "") if best_seller else ""),
         ),
     ]
+    for label, raw_value, target_value, best_value in metric_rows:
+        if launch_mode and not _comparison_value_present(raw_value):
+            continue
+        rows.append((label, target_value, best_value))
     body = "".join(
         "<tr>"
         f"<td>{html.escape(label)}</td>"
@@ -472,7 +539,7 @@ def _render_target_comparison_table(target: dict[str, Any], best_seller: XrayPro
         "<div class='comparison-table-wrap'>"
         "<table class='comparison-table comparison-table-structured'>"
         "<colgroup><col class='comparison-metric-col'><col class='comparison-target-col'><col class='comparison-benchmark-col'></colgroup>"
-        f"<thead><tr><th>Metric</th><th>{'Target product' if launch_mode else 'Target listing'}</th><th>Best seller</th></tr></thead>"
+        f"<thead><tr><th>Metric</th><th>{'Store product' if launch_mode else 'Target listing'}</th><th>Best seller</th></tr></thead>"
         f"<tbody>{body}</tbody>"
         "</table>"
         "</div>"
@@ -494,7 +561,8 @@ def _dedupe_by_parent(products: list[XrayProduct]) -> list[XrayProduct]:
     out: list[XrayProduct] = []
     for p in products:
         brand = (p.brand or "").strip().lower()
-        units = int(round(p.units_sold or 0))
+        parent_units = getattr(p, "parent_units", None)
+        units = int(round(float(parent_units))) if parent_units else int(round(p.units_sold or 0))
         key = (brand, units)
         # Don't dedupe rows missing both signals — better to over-show
         # than to silently drop unrelated products.
@@ -942,12 +1010,13 @@ def _render_offer_card(card: dict[str, Any], *, featured: bool = False) -> str:
         f"<a class='cta' href='https://anatainc.com/contact' target='_blank' rel='noreferrer'>{cta_text} →</a>"
         "</article>"
     )
-def _render_comparison_listing_cell(*, image_url: str, title: str, brand: str, emphasized: bool, missing_image_asset: str = "") -> str:
-    media = (
-        f"<img src='{html.escape(image_url, quote=True)}' alt='{html.escape(title)}' />"
-        if image_url
-        else (missing_image_asset if missing_image_asset else "<div class='image-fallback compact'>No image</div>")
-    )
+def _render_comparison_listing_cell(*, image_url: str, title: str, brand: str, emphasized: bool, missing_image_asset: str = "", hide_missing_label: bool = False) -> str:
+    if image_url:
+        media = f"<img src='{html.escape(image_url, quote=True)}' alt='{html.escape(title)}' />"
+    elif hide_missing_label:
+        media = "<div class='comparison-thumb-empty' aria-hidden='true'></div>"
+    else:
+        media = missing_image_asset if missing_image_asset else "<div class='image-fallback compact'>No image</div>"
     return (
         f"<div class='comparison-listing{' is-target' if emphasized else ''}'>"
         f"<div class='comparison-thumb'>{media}</div>"

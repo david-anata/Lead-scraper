@@ -132,6 +132,7 @@ from sales_support_agent.services.deck.parsing import (  # noqa: F401
 from sales_support_agent.services.deck.rendering import (  # noqa: F401
     _product_to_gallery_item,
     _render_action_item,
+    _estimated_sessions,
     _render_cerebro_rank_summary,
     _render_competitor_landscape_table,
     _render_distribution_card,
@@ -1009,25 +1010,20 @@ class DeckGenerationService:
             verified_target_asin
             or (target_row.asin if target_row else "")
         ).strip()
-        primary_competitors = [
+        primary_competitors = unique_listings(
             product
             for product in xray_report.products
             if (not resolved_target_asin or product.asin.upper() != resolved_target_asin.upper())
             and (not target_row or product.asin.upper() != target_row.asin.upper())
-        ][:10]
+        )[:10]
         if not xray_report.market_evidence_sufficient:
             # Keep candidates in comparison_audit for operator recovery, but
             # do not let a thin/invalid set influence client-facing advice.
             primary_competitors = []
         market_cards = _build_market_metric_cards(xray_report, keyword_report)
         keyword_cards = _build_keyword_metric_cards(keyword_report)
-        keyword_cards.extend(
-            _build_cerebro_metric_cards(
-                cerebro_report,
-                word_frequency_report,
-                target_asin=resolved_target_asin,
-            )
-        )
+        # Cerebro rank cards are attached after the Amazon presence lookup,
+        # once the final target ASIN is known.
 
         # PR47: derive niche_keyword (technical / search-volume references)
         # and the broad `category_label` (user-facing title + section headers)
@@ -1069,6 +1065,16 @@ class DeckGenerationService:
             keyword_phrases=_all_keyword_phrases,
         )
 
+        _niche_brand = " ".join(
+            part
+            for part in (
+                explicit_brand,
+                hero_product.brand_name,
+                parsed_target.get("brand_name", ""),
+            )
+            if str(part or "").strip()
+        )
+        _niche_domain = hero_product.source_url or parsed_target.get("source_url", "")
         search_insights = _build_search_insights(
             title=hero_product.title or parsed_target["product_name"],
             description=hero_product.description,
@@ -1076,6 +1082,8 @@ class DeckGenerationService:
             cerebro_report=cerebro_report,
             word_frequency_report=word_frequency_report,
             category_label=resolved_category_label,
+            brand_name=_niche_brand,
+            domain=_niche_domain,
         )
         target_title = _preferred_target_title(
             hero_product.title,
@@ -1168,13 +1176,16 @@ class DeckGenerationService:
             search_insights,
             brand_name=target_brand,
             target_title=display_title,
+            target_listed=False,
+            reference_text=niche_reference,
+            domain=_niche_domain,
         )
         _category_text = " ".join(part for part in (resolved_category_label, category_label or "", display_title) if part)
         cro_recommendations = _build_cro_recommendations(target_row, primary_competitors, category_text=_category_text)
         creative_recommendations = _build_creative_recommendations(target_row, primary_competitors, category_text=_category_text)
         channel_sections = _build_channel_sections(channels)
         competitor_rows = [["Product", "ASIN", "Brand", "Price", "Revenue", "Market share", "Reviews", "BSR", "Fulfillment"]]
-        for product in xray_report.products[:10]:
+        for product in unique_listings(xray_report.products)[:10]:
             competitor_rows.append(
                 [
                     product.title,
@@ -1189,7 +1200,14 @@ class DeckGenerationService:
                 ]
             )
 
-        keyword_rows = _build_keyword_rows(keyword_report, cerebro_report)
+        keyword_rows = _build_keyword_rows(
+            keyword_report,
+            cerebro_report,
+            target_listed=False,
+            reference_text=niche_reference,
+            brand_name=_niche_brand,
+            domain=_niche_domain,
+        )
         if len(keyword_rows) <= 1 and xray_report.market_evidence_sufficient:
             from sales_support_agent.services.deck.dataset import _build_observed_marketplace_keyword_rows
             keyword_rows = _build_observed_marketplace_keyword_rows(xray_report.products[:12])
@@ -1269,6 +1287,7 @@ class DeckGenerationService:
         # with per-listing recommendations reasoned from the real product +
         # keyword + competitor data when an Anthropic key is available. Any
         # failure (no key, network, bad JSON) silently keeps the recs above.
+        _seo_from_model = False
         try:
             from sales_support_agent.services.deck.dataset import reason_listing_recommendations
 
@@ -1293,6 +1312,7 @@ class DeckGenerationService:
             if _reasoned:
                 if _reasoned.get("seo"):
                     seo_recommendations = _reasoned["seo"]
+                    _seo_from_model = True
                 if _reasoned.get("cro"):
                     cro_recommendations = _reasoned["cro"]
                 if _reasoned.get("creative"):
@@ -1422,6 +1442,54 @@ class DeckGenerationService:
         if copy_status == "present" and target_state == "concept_only":
             target_state = "matched_market" if target_row is not None else "existing_seller"
         launch_mode = target_state == "concept_only"
+        _target_listed = bool(str(resolved_target_asin or "").strip())
+        keyword_cards = _build_keyword_metric_cards(keyword_report)
+        keyword_cards.extend(
+            _build_cerebro_metric_cards(
+                cerebro_report,
+                word_frequency_report,
+                target_asin=resolved_target_asin,
+                target_listed=_target_listed,
+            )
+        )
+        keyword_rows = _build_keyword_rows(
+            keyword_report,
+            cerebro_report,
+            target_listed=_target_listed,
+            reference_text=niche_reference,
+            brand_name=_niche_brand,
+            domain=_niche_domain,
+            target_asin=resolved_target_asin,
+        )
+        if len(keyword_rows) <= 1 and xray_report.market_evidence_sufficient:
+            from sales_support_agent.services.deck.dataset import _build_observed_marketplace_keyword_rows
+            keyword_rows = _build_observed_marketplace_keyword_rows(xray_report.products[:12])
+            observed_terms = [row[0] for row in keyword_rows[1:] if row]
+            target_title_lower = display_title.lower()
+            target_copy_lower = (hero_product.description or "").lower()
+            search_insights = {
+                "title_hits": [term for term in observed_terms if term.lower() in target_title_lower],
+                "title_misses": [term for term in observed_terms if term.lower() not in target_title_lower],
+                "copy_hits": [term for term in observed_terms if term.lower() in target_copy_lower],
+                "copy_misses": [term for term in observed_terms if term.lower() not in target_copy_lower],
+            }
+        if not _seo_from_model:
+            seo_recommendations = _build_seo_recommendations(
+                keyword_report,
+                cerebro_report,
+                xray_report,
+                search_insights,
+                brand_name=target_brand,
+                target_title=display_title,
+                target_listed=_target_listed,
+                reference_text=niche_reference,
+                domain=_niche_domain,
+                target_asin=resolved_target_asin,
+            )
+            seo_recommendations = _name_the_category(
+                seo_recommendations,
+                resolved_category_label or category_label,
+            )
         # A website with no confirmed Amazon listing is a launch plan, even
         # when a competitor export is attached as the category benchmark.
         if (
@@ -1451,7 +1519,7 @@ class DeckGenerationService:
         text_fields: dict[str, str] = {
             "deck_mode": "amazon_first_html",
             "brand_name": target_brand,
-            "hero_product_name": _brand_product_reference(target_brand),
+            "hero_product_name": usable_product_title(display_title, brand=target_brand) or target_brand,
             "hero_product_source_url": hero_product.source_url or parsed_target["source_url"],
             "hero_product_input_type": parsed_target["source_type"],
             "hero_product_price": target_price_label,
@@ -1557,9 +1625,12 @@ class DeckGenerationService:
                 # but less vulnerable to a single Hanes-scale outlier.
                 cvr_decimal = max(inputs_obj.conversion_rate_pct / 100.0, 0.001)
                 session_estimates = sorted(
-                    int(round(float(product.units_sold) / cvr_decimal))
-                    for product in primary_competitors
-                    if product.units_sold and product.units_sold > 0
+                    sessions
+                    for sessions in (
+                        _estimated_sessions(product, conversion_rate=cvr_decimal)
+                        for product in primary_competitors
+                    )
+                    if sessions
                 )
                 if session_estimates:
                     index = max(0, min(len(session_estimates) - 1, math.ceil(len(session_estimates) * 0.75) - 1))
@@ -1911,7 +1982,7 @@ class DeckGenerationService:
                 'data-market-mode="dtc" data-evidence-status="dtc">'
                 '<p class="lab">Amazon launch plan</p>'
                 '<p class="h">Built from the brand store.</p>'
-                '<p>Built from the brand store.</p>'
+                '<p>The products and positioning come from the site.</p>'
                 '</div>'
             )
         comparison_total = xray_report.total_revenue if market_ready else 0.0
@@ -1999,10 +2070,15 @@ class DeckGenerationService:
             _render_distribution_card("Fulfillment", xray_report.fulfillment_distribution)
             if xray_report.fulfillment_distribution else ""
         )
+        _price_bands = list(getattr(xray_report, "price_band_distribution", None) or [])
+        price_donut = (
+            _render_distribution_card("Price band", _price_bands)
+            if _price_bands else ""
+        )
         # Only emit the donut row when at least one donut has data — otherwise
         # the empty .three-col grid leaves an orphaned margin-top gap (common on
         # Digital Shelf decks where all distributions are suppressed).
-        _donut_cards = country_donut + size_donut + fulfillment_donut
+        _donut_cards = price_donut + country_donut + size_donut + fulfillment_donut
         distribution_block = (
             f'<div class="three-col" style="margin-top:22px">{_donut_cards}</div>'
             if _donut_cards.strip() else ""
@@ -2020,7 +2096,12 @@ class DeckGenerationService:
             keyword_table_caption = "Highest search volume from the current keyword dataset"
         else:
             keyword_table_caption = "Observed language across automated competitor results; validate search volume before forecasting"
-        keyword_rank_summary_html = _render_cerebro_rank_summary(cerebro_report)
+        _prospect_listed = bool(str(target.get("asin") or "").strip())
+        keyword_rank_summary_html = (
+            _render_cerebro_rank_summary(cerebro_report, str(target.get("asin") or ""))
+            if _prospect_listed
+            else ""
+        )
         keyword_bubble_html = _render_word_frequency_bubbles(payload.get("word_frequency_report"))
         niche_table_rows = (
             "".join(
@@ -2394,9 +2475,9 @@ class DeckGenerationService:
         _shown_product_title = usable_product_title(
             str(target.get("title") or ""),
             brand=str(target.get("brand_name") or ""),
-        ) or ("the launch product" if launch_mode else "the prospect listing")
+        ) or (str(target.get("brand_name") or "This brand").strip() if launch_mode else "the prospect listing")
         _product_title_attr = ""
-        if _shown_product_title not in {"the launch product", "the prospect listing"}:
+        if _shown_product_title not in {"the launch product", "the prospect listing", "This brand"}:
             _product_title_attr = f' data-product-title="{html.escape(_shown_product_title, quote=True)}"'
         _target_meta_bits = []
         if target.get("asin"):
@@ -2715,8 +2796,10 @@ class DeckGenerationService:
                 "sec-02", _sec_num["sec-02"],
                 "Section · Market entry",
                 f"Where {target_brand_display} can enter",
-                "What the store already shows, and what the Amazon launch page still has to include.",
-                ["Store positioning", "What is already clear", "What the launch page needs"],
+                "What the store already shows, and what an Amazon page still has to include.",
+                ["Store positioning", "What is already clear", "What the launch page needs"]
+                if (target_strengths or target_gaps)
+                else ["Store", "Channel plan"],
             )
         else:
             _div_target = _section_divider(
@@ -2724,7 +2807,7 @@ class DeckGenerationService:
                 "Section · Market entry" if launch_mode else "Section · Target listing",
                 f"Where {target_brand_display} can enter" if launch_mode else f"Where {target_brand_display} stands today",
                 (
-                    "A side-by-side of the launch product against the category benchmark, with what already signals well and what has to be built before market entry."
+                    "A side-by-side of the store product against the category benchmark, with what already signals well and what has to be built before market entry."
                     if launch_mode
                     else "A side-by-side of your listing against the category benchmark, with what's working and what's missing in plain English."
                 ),
@@ -2976,6 +3059,8 @@ class DeckGenerationService:
     </section>
 """
         if _existing_seller:
+            _target_columns = ""
+        elif launch_mode and not target_strengths and not target_gaps:
             _target_columns = ""
         else:
             _target_columns = f"""

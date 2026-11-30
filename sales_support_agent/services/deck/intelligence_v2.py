@@ -17,7 +17,7 @@ from __future__ import annotations
 import html
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, is_dataclass, replace
 from datetime import date
 
 from sales_support_agent.services.deck.calendar import next_follow_up_date
@@ -122,32 +122,99 @@ def offer_includes_trial_flag(payload: dict[str, Any]) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def unique_listings(products: Iterable[Any]) -> list[Any]:
-    """Drop repeated ASINs and child variants that repeat the parent numbers.
+def asin_listings(products: Iterable[Any]) -> list[Any]:
+    """One row per ASIN, before size variants are combined for display.
 
-    Helium 10 exports one row per variant child with identical parent-level
-    units and revenue. Counting each row inflates a brand (run 1607 showed
-    Drift at 113.1% share). The key mirrors ``parse_xray_csv``'s total so
-    shares and totals are computed over the same set.
+    Market totals, brand shares, units, and price bands use this set so every
+    child's ASIN revenue is included.
     """
 
     seen_asins: set[str] = set()
-    seen_parents: set[tuple[str, int, int]] = set()
     out: list[Any] = []
     for product in products:
         asin = str(getattr(product, "asin", "") or "").strip().upper()
         if asin and asin in seen_asins:
             continue
-        brand = str(getattr(product, "brand", "") or "").strip().lower()
-        units = int(round(getattr(product, "units_sold", 0) or 0))
-        revenue = int(round(getattr(product, "revenue", 0) or 0))
-        if brand and units > 0:
-            key = (brand, units, revenue)
-            if key in seen_parents:
-                continue
-            seen_parents.add(key)
         if asin:
             seen_asins.add(asin)
+        out.append(product)
+    return out
+
+
+def _with_summed_amounts(product: Any, revenue: float, units: float) -> Any:
+    units_label = f"{int(round(units)):,}" if abs(units - round(units)) < 0.001 else f"{units:,.2f}"
+    updates = {
+        "revenue": revenue,
+        "units_sold": units,
+        "revenue_label": f"${revenue:,.2f}",
+        "units_label": units_label,
+        "revenue_is_parent_fallback": False,
+        "units_is_parent_fallback": False,
+    }
+    if is_dataclass(product) and not isinstance(product, type):
+        fields = set(getattr(product, "__dataclass_fields__", {}))
+        return replace(product, **{key: value for key, value in updates.items() if key in fields})
+    clone = product
+    try:
+        clone = type(product)(**{key: getattr(product, key) for key in vars(product)})
+    except Exception:
+        return product
+    for key, value in updates.items():
+        if hasattr(clone, key):
+            setattr(clone, key, value)
+    return clone
+
+
+def unique_listings(products: Iterable[Any]) -> list[Any]:
+    """Display list: one row per parent.
+
+    Revenue and units on that row come from ``group_amount``, the same rule
+    as the market total. Rows with no parent keep their own amount. Identical
+    copies of one figure still collapse to a single row.
+    """
+
+    from sales_support_agent.services.helium10 import _parent_count_key, group_amount
+
+    groups: dict[tuple[Any, ...], list[Any]] = {}
+    order: list[tuple[Any, ...]] = []
+    solos: list[Any] = []
+    for product in asin_listings(products):
+        key = _parent_count_key(product)
+        if key is None:
+            solos.append(product)
+            continue
+        if key not in groups:
+            order.append(key)
+            groups[key] = []
+        groups[key].append(product)
+    out: list[Any] = []
+    for key in order:
+        members = groups[key]
+        if len(members) == 1:
+            out.append(members[0])
+            continue
+        named = [item for item in members if str(getattr(item, "brand", "") or "").strip()]
+        pool = named or members
+        primary = max(pool, key=lambda item: float(getattr(item, "revenue", 0) or 0))
+        out.append(
+            _with_summed_amounts(
+                primary,
+                group_amount(members, "revenue"),
+                group_amount(members, "units"),
+            )
+        )
+    # No parent: keep each row's own amount. Identical brand/units/revenue
+    # copies are the same figure repeated, so the first one stands for them.
+    seen_figures: set[tuple[str, int, int]] = set()
+    for product in solos:
+        brand = str(getattr(product, "brand", "") or "").strip().lower()
+        units = int(round(float(getattr(product, "units_sold", 0) or 0)))
+        revenue = int(round(float(getattr(product, "revenue", 0) or 0)))
+        if brand and units > 0:
+            figure = (brand, units, revenue)
+            if figure in seen_figures:
+                continue
+            seen_figures.add(figure)
         out.append(product)
     return out
 
@@ -167,20 +234,25 @@ class BrandShare:
 
 
 def brand_shares(products: list[Any]) -> list[BrandShare]:
-    listings = unique_listings(products)
-    total = sum(float(getattr(p, "revenue", 0) or 0) for p in listings)
-    buckets: dict[str, list[Any]] = {}
-    labels: dict[str, str] = {}
-    for product in listings:
-        name = str(getattr(product, "brand", "") or "").strip()
-        if not name:
-            continue
-        buckets.setdefault(name.lower(), []).append(product)
-        labels.setdefault(name.lower(), name)
-    rows = []
-    for key, items in buckets.items():
-        revenue = sum(float(getattr(p, "revenue", 0) or 0) for p in items)
-        rows.append(BrandShare(labels[key], len(items), revenue, share_pct(revenue, total)))
+    """Brand revenue after each parent group has been resolved once.
+
+    The brand and the amount come from ``brand_totals``. A blank sibling
+    is already inside the group's known brand, so this does not total a
+    brand's rows on their own.
+    """
+
+    from sales_support_agent.services.helium10 import brand_assignments, brand_totals, total_for_field
+
+    listings = asin_listings(products)
+    revenue = brand_totals(listings, "revenue")
+    total = total_for_field(listings, "revenue")
+    counts: dict[str, int] = {}
+    for brand, members in brand_assignments(listings):
+        counts[brand] = counts.get(brand, 0) + len(members)
+    rows = [
+        BrandShare(brand, counts.get(brand, 0), amount, share_pct(amount, total))
+        for brand, amount in revenue.items()
+    ]
     rows.sort(key=lambda row: row.revenue, reverse=True)
     return rows
 
@@ -252,9 +324,12 @@ def build_findings(payload: dict[str, Any]) -> list[dict[str, str]]:
     market_ready = bool(getattr(xray, "market_evidence_sufficient", True)) if xray is not None else False
     category = str(payload.get("category_label") or "").strip()
     if xray is not None and market_ready:
-        listings = unique_listings(getattr(xray, "products", []) or [])
-        total = sum(float(getattr(p, "revenue", 0) or 0) for p in listings)
-        shares = brand_shares(listings)
+        products = list(getattr(xray, "products", []) or [])
+        listings = asin_listings(products)
+        from sales_support_agent.services.helium10 import total_for_field
+
+        total = float(getattr(xray, "total_revenue", 0) or 0) or total_for_field(listings, "revenue")
+        shares = brand_shares(products)
         if total > 0 and shares and shares[0].share:
             findings.append(
                 {
@@ -516,9 +591,13 @@ def _market(payload: dict[str, Any], urls: dict[str, str]) -> str:
         reason = str(getattr(xray, "market_evidence_reason", "") or "The comparison set did not pass relevance checks.")
         body = f"<div class='callout'><strong>Market numbers withheld.</strong> {_e(reason)}</div>"
         return _slide(3, "market", "Market and competitors", f"Who wins {category} today", body, urls)
-    listings = unique_listings(getattr(xray, "products", []) or [])
-    total = sum(float(getattr(p, "revenue", 0) or 0) for p in listings)
-    shares = [row for row in brand_shares(listings) if row.share]
+    products = list(getattr(xray, "products", []) or [])
+    listings = asin_listings(products)
+    display = unique_listings(products)
+    from sales_support_agent.services.helium10 import total_for_field
+
+    total = float(getattr(xray, "total_revenue", 0) or 0) or total_for_field(listings, "revenue")
+    shares = [row for row in brand_shares(products) if row.share]
     bars = "".join(
         "<div class='bar-row'>"
         f"<span class='bar-label'>{_e(row.brand)} <small>{row.listings} listing{'s' if row.listings != 1 else ''}</small></span>"
@@ -528,9 +607,9 @@ def _market(payload: dict[str, Any], urls: dict[str, str]) -> str:
     )
     has_revenue = total > 0
     ordered = (
-        sorted(listings, key=lambda p: float(getattr(p, "revenue", 0) or 0), reverse=True)
+        sorted(display, key=lambda p: float(getattr(p, "revenue", 0) or 0), reverse=True)
         if has_revenue
-        else sorted(listings, key=lambda p: int(getattr(p, "review_count", 0) or 0), reverse=True)
+        else sorted(display, key=lambda p: int(getattr(p, "review_count", 0) or 0), reverse=True)
     )
     rows = []
     for product in ordered[:6]:
@@ -562,7 +641,7 @@ def _market(payload: dict[str, Any], urls: dict[str, str]) -> str:
     else:
         layout = f"<h3>Top listings by reviews</h3>{table}" if table else ""
     source = _market_source(payload) if has_revenue else _market_source(payload).split(" (")[0]
-    body = f"{stat}{layout}{_source(source + '; repeated ASINs and variant rows counted once')}"
+    body = f"{stat}{layout}{_source(source + '; every ASIN is in the total, and size variants share one display row')}"
     return _slide(3, "market", "Market and competitors", f"Who wins {category} today", body, urls)
 
 

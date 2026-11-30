@@ -7,7 +7,7 @@ import json
 import re
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import parse_qs, quote_plus, unquote, urlparse
+from urllib.parse import parse_qs, quote_plus, unquote, urljoin, urlparse
 
 import requests
 
@@ -1072,6 +1072,81 @@ def _fetch_shopify_product_data(source_url: str) -> dict[str, Any] | None:
     }
 
 
+_PRODUCT_IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif")
+
+
+def _store_image_is_icon(url: str) -> bool:
+    name = url.rsplit("/", 1)[-1].lower()
+    return any(token in name for token in ("icon", "logo", "favicon"))
+
+
+def _is_product_image_url(url: str) -> bool:
+    """True for an http(s) URL whose path is an image file.
+
+    An empty ``src`` must not be joined onto the page URL, and a category
+    link is not an image even when it is absolute.
+    """
+
+    cleaned = str(url or "").strip()
+    if not cleaned.lower().startswith(("http://", "https://")):
+        return False
+    path = urlparse(cleaned).path.lower()
+    return path.endswith(_PRODUCT_IMAGE_EXTENSIONS)
+
+
+def extract_storefront_products(content: str, base_url: str) -> list[dict[str, str]]:
+    """Product cards on a brand homepage that is not a single product page.
+
+    Babaco's homepage is a set of ``bab_wp_cat`` blocks (image, name, blurb,
+    category link) rather than JSON-LD Product. WooCommerce category cards
+    are the same shape.
+    """
+
+    products: list[dict[str, str]] = []
+    seen: set[str] = set()
+
+    def _add(name: str, image: str, description: str, url: str) -> None:
+        cleaned_name = _clean_scraped_text(name)
+        raw_image = html_lib.unescape(image or "").replace("\\/", "/").strip()
+        # urljoin(base, "") returns the page itself. That is not a product image.
+        if not cleaned_name or not raw_image or cleaned_name.lower() in seen:
+            return
+        image_url = urljoin(base_url, raw_image)
+        if not _is_product_image_url(image_url) or _store_image_is_icon(image_url):
+            return
+        seen.add(cleaned_name.lower())
+        products.append(
+            {
+                "name": cleaned_name,
+                "image_url": image_url,
+                "description": _clean_scraped_text(description),
+                "url": urljoin(base_url, html_lib.unescape(url or "")),
+            }
+        )
+
+    for match in re.finditer(r'class="bab_wp_cat"(.*?)(?=class="bab_wp_cat"|$)', content or "", flags=re.I | re.S):
+        block = match.group(1)
+        _add(
+            _extract_first(block, r"<h2[^>]*>(.*?)</h2>"),
+            _extract_first(block, r'<img[^>]+src="([^"]+)"'),
+            _extract_first(block, r"<p[^>]*>(.*?)</p>"),
+            _extract_first(block, r'<a[^>]+href="([^"]+)"'),
+        )
+    for match in re.finditer(
+        r'class="[^"]*product-category[^"]*"[^>]*>\s*<a[^>]+href="([^"]+)"[^>]*>(.*?)</a>',
+        content or "",
+        flags=re.I | re.S,
+    ):
+        block = match.group(2)
+        _add(
+            _extract_first(block, r"<h2[^>]*>(.*?)</h2>", r'alt="([^"]+)"'),
+            _extract_first(block, r'<img[^>]+src="([^"]+)"'),
+            "",
+            match.group(1),
+        )
+    return products
+
+
 def _fetch_generic_page_data(source_url: str) -> dict[str, Any]:
     warnings: list[str] = []
     try:
@@ -1131,6 +1206,20 @@ def _fetch_generic_page_data(source_url: str) -> dict[str, Any]:
     if price and not price.startswith("$") and re.fullmatch(r"\d+(?:\.\d{2})?", price):
         price = f"${price}"
     category = _clean_scraped_text(_extract_first(content, r'"category"\s*:\s*"([^"]+)"'))
+    catalog = extract_storefront_products(content, source_url)
+    if catalog and not product_image:
+        hero_card = next((item for item in catalog if _is_product_image_url(item.get("image_url", ""))), None)
+        if hero_card:
+            title = hero_card["name"] or title
+            image_url = hero_card["image_url"]
+            image_supported = True
+            if hero_card["description"]:
+                description = hero_card["description"]
+            if not category:
+                category = hero_card["name"]
+            others = [item["name"] for item in catalog if item["name"] and item["name"] != hero_card["name"]]
+            if others:
+                description = (description + " " if description else "") + "Also on the store: " + ", ".join(others[:6]) + "."
     if not title:
         warnings.append("Website target page did not expose a parseable title.")
     return {
