@@ -232,7 +232,9 @@ _ASSUMED_FEE_RE = re.compile(
 _INTERNAL_NOTE_RE = re.compile(
     r"(?:"
     r"\bno\b[^.\n]{0,80}\b(?:market |competitor )?(?:export|benchmark)\b"
-    r"|\b(?:export|benchmark)\b[^.\n]{0,40}\b(?:attached|supplied)\b"
+    r"|\bno\b[^.\n]{0,80}\b(?:attached|supplied)\b"
+    r"|\bbecause no\b[^.\n]{0,80}\bsupplied\b"
+    r"|\bstay(?:s)? out unless\b"
     r"|\bunless\b[^.\n]{0,80}\battached\b"
     r"|\bno growth figure\b"
     r"|\bstill has to be created\b"

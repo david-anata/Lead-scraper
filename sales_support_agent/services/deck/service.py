@@ -2071,7 +2071,9 @@ class DeckGenerationService:
         # The seed keyword could be a competitor brand (the "hydroxycut" smell)
         # — using it in the title makes the deck look like it's pitching the
         # wrong category.
-        _niche_label = category_label
+        _niche_label = str(payload.get("category_label") or "").strip()
+        if _niche_label.lower() == "this category":
+            _niche_label = ""
         if market_ready and evidence_status == "ready" and _niche_revenue > 0:
             _exec_headline = f"A {_money_short(_niche_revenue)} monthly category benchmark"
             if _niche_label:
@@ -2081,7 +2083,17 @@ class DeckGenerationService:
         elif market_ready and evidence_status == "directional" and _niche_label:
             _exec_headline = f"A directional benchmark for &ldquo;{html.escape(_niche_label)}.&rdquo;"
         elif market_ready and evidence_status == "directional":
-            _exec_headline = "A directional benchmark from the supplied export."
+            if _niche_revenue > 0 and _listing_count:
+                _exec_headline = (
+                    f"The visible listings show {_money_short(_niche_revenue)} in monthly revenue "
+                    f"across {_listing_count} listings."
+                )
+            elif _niche_revenue > 0:
+                _exec_headline = f"The visible listings show {_money_short(_niche_revenue)} in monthly revenue."
+            elif _listing_count:
+                _exec_headline = f"The visible set covers {_listing_count} listings."
+            else:
+                _exec_headline = "The visible listings are the comparison set for this brand."
         elif market_mode == "dtc" and str(dataset.deck_payload.get("amazon_presence") or "") == "present":
             _exec_headline = f"{html.escape(target_brand_display)} already sells on Amazon."
         elif market_mode == "dtc":

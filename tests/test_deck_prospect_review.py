@@ -183,13 +183,91 @@ class ImageTests(unittest.TestCase):
 class InternalNoteTests(unittest.TestCase):
     def test_missing_export_notes_are_blocked_without_exact_strings(self) -> None:
         samples = (
-            "<p>Category totals stay hidden unless a fresh export is attached.</p>",
-            "<p>No niche benchmark is attached to this page.</p>",
-            "<p>No growth figure is shown for this brand.</p>",
+            "<p>Category revenue and competitor counts stay out unless a market export is attached.</p>",
+            "<p>No category benchmark is attached.</p>",
+            "<p>No growth figure is shown, because no market export was supplied.</p>",
             "<p>It is not a page that still has to be created.</p>",
+            "<p>Category totals stay hidden unless a fresh export is attached.</p>",
+            "<p>Counts stay out until a benchmark is attached.</p>",
         )
         for sample in samples:
             self.assertIn("internal note", assess_deck_content(sample), sample)
+
+    def test_a_usable_export_without_a_category_is_not_an_internal_note(self) -> None:
+        shown = "<h2>The visible listings show $12k in monthly revenue across 3 listings.</h2>"
+        self.assertNotIn("internal note", assess_deck_content(shown))
+        self.assertNotIn(
+            "internal note",
+            assess_deck_content("<h2>A directional benchmark from the supplied export.</h2>"),
+        )
+
+    def test_deck_with_a_usable_export_and_no_category_passes(self) -> None:
+        from dataclasses import replace
+
+        from sqlalchemy import select
+
+        from sales_support_agent.models.database import create_session_factory, init_database, session_scope
+        from sales_support_agent.models.entities import AutomationRun
+        from sales_support_agent.services.deck import service as deck_service
+        from sales_support_agent.services.deck.service import DeckGenerationService
+        from sales_support_agent.services.product_research import EnrichedHeroProduct
+        from tests.test_deck_generator import _FakeAmazonClient, _build_settings, _xray_csv
+
+        original_parse = deck_service.parse_xray_csvs
+        original_label = deck_service.resolve_category_label
+
+        def _directional(payloads):
+            report = original_parse(payloads)
+            return replace(report, evidence_status="directional")
+
+        session_factory = create_session_factory("sqlite:///:memory:")
+        init_database(session_factory)
+        hero = EnrichedHeroProduct(
+            asin="B0TARGET01",
+            candidate_asin="B0TARGET01",
+            brand_name="OceanRx",
+            title="Ocean Rx Experience Pure Blue Spirulina",
+            source_url="",
+            description="Blue spirulina supplement positioned for energy and recovery.",
+            price="$29.99",
+            dimensions="4 x 2 x 2 in",
+            image_url="https://example.com/target.jpg",
+            product_type="",
+            bsr=5,
+            rating=4.6,
+            review_count=121,
+            identity_source="amazon",
+            market_metrics_source="amazon",
+            tags=(),
+            warnings=(),
+            image_supported=True,
+        )
+        deck_service.parse_xray_csvs = _directional
+        deck_service.resolve_category_label = lambda **_kwargs: ""
+        try:
+            with session_scope(session_factory) as session:
+                service = DeckGenerationService(_build_settings(), session, amazon_client=_FakeAmazonClient())
+                service.product_research.enrich_target_product = lambda _target: hero  # type: ignore[method-assign]
+                result = service.generate_deck(
+                    competitor_xray_csv_bytes=_xray_csv(),
+                    competitor_xray_filename="xray.csv",
+                    target_product_input="B0TARGET01",
+                    include_recommended_plan=False,
+                    growth_plan_inputs={},
+                    category_label="",
+                )
+            with session_scope(session_factory) as session:
+                run = session.execute(select(AutomationRun)).scalar_one()
+                html = str((run.summary_json or {}).get("deck_html") or "")
+        finally:
+            deck_service.parse_xray_csvs = original_parse
+            deck_service.resolve_category_label = original_label
+        self.assertTrue(result.market_evidence_sufficient)
+        self.assertEqual(result.evidence_status, "directional")
+        self.assertNotIn("supplied export", html.lower())
+        self.assertIn("visible listings show", html.lower())
+        self.assertNotIn("internal note", result.content_gate_findings)
+        self.assertTrue(result.content_gate_passed, result.content_gate_findings)
 
 
 class TruncationTests(unittest.TestCase):
