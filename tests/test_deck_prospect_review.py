@@ -193,6 +193,13 @@ class GeneralizedCheckTests(unittest.TestCase):
             '<strong data-product-title="Earth Moon Magick Tarot Deck">Earth Moon Magick Tarot Deck</strong>'
         )
         self.assertNotIn("unmatched product title", assess_deck_content(matched))
+        long_title = "Xvive U4 Monitor - Wireless In Ear Monitor System for Guitar Players and Singers"
+        self.assertEqual(usable_product_title(long_title, brand="Xvive"), "Xvive U4 Monitor")
+        shortened = (
+            f'<meta name="anata-listing-titles" content="{long_title}">'
+            '<strong data-product-title="Xvive U4 Monitor">Xvive U4 Monitor</strong>'
+        )
+        self.assertNotIn("unmatched product title", assess_deck_content(shortened))
 
 
 class CaseStudyTests(unittest.TestCase):

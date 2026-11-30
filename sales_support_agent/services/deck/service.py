@@ -2709,10 +2709,17 @@ class DeckGenerationService:
             f'<meta name="anata-category-family" content="{html.escape(category_family(str(target.get("store_category") or "")), quote=True)}">'
         )
         _listing_titles = []
+        _listing_brand = str(target.get("brand_name") or "")
         for _listing in _amazon_listings:
-            _shown_title = strip_pack_text(str(_listing.get("title") or "").strip())
-            if _shown_title and not looks_like_site_title(_shown_title, str(target.get("brand_name") or "")):
-                _listing_titles.append(_shown_title)
+            _raw_title = str(_listing.get("title") or "").strip()
+            for _candidate in (_raw_title, usable_product_title(_raw_title, brand=_listing_brand)):
+                _shown_title = strip_pack_text(_candidate)
+                if (
+                    _shown_title
+                    and _shown_title not in _listing_titles
+                    and not looks_like_site_title(_shown_title, _listing_brand)
+                ):
+                    _listing_titles.append(_shown_title)
         if _listing_titles:
             _support_meta += (
                 '<meta name="anata-listing-titles" content="'

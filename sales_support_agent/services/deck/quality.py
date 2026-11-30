@@ -392,9 +392,9 @@ def assess_deck_content(html_text: str, *, amazon_presence: str = "") -> list[st
 
 
 def _norm_title(value: str) -> str:
-    from sales_support_agent.services.deck.formatting import strip_pack_text
+    from sales_support_agent.services.deck.formatting import strip_pack_text, strip_site_title_noise
 
-    text = strip_pack_text(html.unescape(value or ""))
+    text = strip_pack_text(strip_site_title_noise(html.unescape(value or "")))
     return re.sub(r"\s+", " ", text).strip().casefold()
 
 
