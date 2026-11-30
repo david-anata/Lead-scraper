@@ -607,6 +607,51 @@ class AmazonLookupTests(unittest.TestCase):
         self.assertEqual(recovered.listings[0]["asin"], "B0H4ZHBSSQ")
         self.assertNotIn("B0H4ZHBSSQ", recovered.rejected_asins)
 
+    def test_short_product_words_count_toward_category_overlap(self) -> None:
+        cases = (
+            ("Acme", "Acme Tea", ["tea"], "B0ACMETEA01"),
+            ("Acme", "Acme Face Oil", ["oil"], "B0ACMEOIL1"),
+            ("Acme", "Acme Wax", ["wax"], "B0ACMEWAX1"),
+            ("花王", "花王 保湿", ["保湿"], "B0KAO000001"),
+        )
+        for brand, title, terms, asin in cases:
+            found = lookup_brand_on_amazon(
+                brand,
+                domain="https://acme.example",
+                client=_SearchClient({
+                    "request_info": {"success": True},
+                    "search_results": [{
+                        "asin": asin,
+                        "title": title,
+                        "brand": brand,
+                        "link": f"https://www.amazon.com/dp/{asin}",
+                    }],
+                }),
+                category_terms=terms,
+                product_terms=[title],
+            )
+            self.assertEqual(found.status, PRESENT, f"{brand} {title} {found.detail}")
+            self.assertEqual(found.listings[0]["asin"], asin)
+
+        brand_only = lookup_brand_on_amazon(
+            "Acme",
+            domain="https://acme.example",
+            client=_SearchClient({
+                "request_info": {"success": True},
+                "search_results": [{
+                    "asin": "B0ACMEONLY",
+                    "title": "Acme",
+                    "brand": "Acme",
+                    "link": "https://www.amazon.com/dp/B0ACMEONLY",
+                }],
+            }),
+            category_terms=["tea"],
+            product_terms=["Acme Tea"],
+        )
+        self.assertEqual(brand_only.status, ABSENT, brand_only.detail)
+        self.assertEqual(brand_only.listings, ())
+        self.assertIn("B0ACMEONLY", brand_only.rejected_asins)
+
 
 class ContentGateAmazonTests(unittest.TestCase):
     def test_absence_claim_fails_unless_the_check_was_negative(self) -> None:

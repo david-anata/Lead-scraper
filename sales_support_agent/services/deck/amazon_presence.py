@@ -174,7 +174,7 @@ def _lookup(
     category_terms: Sequence[str] = (),
     product_terms: Sequence[str] = (),
 ) -> AmazonPresence:
-    from outbound_amazon import _compact, brand_candidates
+    from outbound_amazon import brand_candidates
 
     terms = _search_terms(brand, domain)
     if not terms and not brand_candidates(brand, "", limit=1):
@@ -237,7 +237,7 @@ def _lookup(
             if not isinstance(item, dict):
                 continue
             asin = str(item.get("asin") or "").strip().upper()
-            title_key = _compact(item.get("title"))
+            title_key = _identity(str(item.get("title") or ""))
             key = f"asin:{asin}" if asin else f"title:{title_key}"
             if key in {"asin:", "title:"}:
                 continue
@@ -338,9 +338,9 @@ def _search_terms(brand: str, domain: str) -> list[str]:
     field is "IChoose", and the two-word query does not return those listings.
     """
 
-    from outbound_amazon import _TRAILING_TOKENS, _clean_name, _compact, _domain_stem
+    from outbound_amazon import _TRAILING_TOKENS, _domain_stem
 
-    tokens = _clean_name(brand).split()
+    tokens = _fold_words(brand).split()
     while len(tokens) > 1 and tokens[-1] in _TRAILING_TOKENS:
         tokens.pop()
     terms: list[str] = []
@@ -352,7 +352,7 @@ def _search_terms(brand: str, domain: str) -> list[str]:
         if short not in terms:
             terms.append(short)
     stem = _domain_stem(domain)
-    compact_brand = _compact(" ".join(tokens))
+    compact_brand = _identity(" ".join(tokens))
     if stem and (
         not compact_brand
         or stem == compact_brand
@@ -384,8 +384,6 @@ def _store_domain_matches(payload: dict[str, Any], domain: str) -> bool:
 def _store_name_hit(payload: dict[str, Any], candidates: list[str], brand: str) -> bool:
     """True when a store is named like the brand but does not use its domain."""
 
-    from outbound_amazon import _compact
-
     for block in _store_blocks(payload):
         name = str(block.get("brand") or block.get("title") or block.get("name") or "")
         if _is_name_hit({"brand": name, "title": name}, candidates, brand):
@@ -393,7 +391,8 @@ def _store_name_hit(payload: dict[str, Any], candidates: list[str], brand: str) 
         link = str(block.get("link") or block.get("url") or block.get("store_link") or "")
         if "/stores/" in link.lower():
             slug = link.lower().split("/stores/", 1)[1].split("/", 1)[0]
-            if any(_compact(cand) and _compact(cand) in _compact(slug) for cand in candidates):
+            slug_id = _identity(slug)
+            if any(_identity(cand) and _identity(cand) in slug_id for cand in candidates):
                 return True
     return False
 
@@ -409,12 +408,20 @@ _GENERIC_BRAND_TOKENS = frozenset({
 def _identity(value: str) -> str:
     """Letters and digits only, after NFKC and casefold.
 
-    "OXO", "Oxo", and "oxo" are the same brand field. The minimum-length
-    rule does not apply here; callers use it only for a prefix or a token.
+    "OXO", "Oxo", and "oxo" are the same brand field. A prefix match still
+    has its own length guard. Category overlap does not.
     """
 
     text = unicodedata.normalize("NFKC", str(value or "")).casefold()
     return re.sub(r"[^\w]+", "", text, flags=re.UNICODE)
+
+
+def _fold_words(value: str) -> str:
+    """Unicode words, NFKC and casefolded, with punctuation turned into spaces."""
+
+    text = unicodedata.normalize("NFKC", str(value or "")).casefold()
+    text = re.sub(r"[^\w]+", " ", text, flags=re.UNICODE)
+    return re.sub(r"\s+", " ", text).strip()
 
 
 def _brand_field_aligns(candidates: list[str], brand_norm: str) -> bool:
@@ -427,34 +434,33 @@ def _brand_field_aligns(candidates: list[str], brand_norm: str) -> bool:
     Words that merely appear in the listing title do not complete the name.
     """
 
-    from outbound_amazon import _clean_name, _compact
-
     field = _identity(brand_norm)
     if not field:
         return False
     generic_compacts = {_identity(token) for token in _GENERIC_BRAND_TOKENS}
     for cand in candidates:
-        cleaned = _clean_name(cand)
+        tokens = _fold_words(cand).split()
         cand_norm = _identity(cand)
         if field == cand_norm:
             return True
-        core = _core_tokens(cleaned.split())
+        core = _core_tokens(tokens)
         if core and _identity(" ".join(core)) == field:
             return True
+        # A shared prefix shorter than four characters is not the full brand.
+        # "Babaco" does not match "Babaco Alarm Systems". Exact equality above
+        # already accepted "OXO".
         if len(field) < 4 or len(cand_norm) < 4:
             continue
         if cand_norm.startswith(field):
             leftover = cand_norm[len(field):]
             if leftover in generic_compacts:
                 return True
-        tokens = cleaned.split()
-        compact_tokens = [_compact(token) for token in tokens]
         if not cand_norm.startswith(field):
             continue
         acc = ""
         used = 0
-        for token in compact_tokens:
-            acc += token
+        for token in tokens:
+            acc += _identity(token)
             used += 1
             if acc == field:
                 rest = tokens[used:]
@@ -464,8 +470,12 @@ def _brand_field_aligns(candidates: list[str], brand_norm: str) -> bool:
     return False
 
 
+# Function and commerce words. Length is not the filter: tea, oil, wax, gel,
+# kit, cup, and mat are product language and must be able to corroborate.
 _OVERLAP_STOP = frozenset({
-    "the", "and", "for", "with", "from", "your", "this", "that", "into", "over",
+    "a", "an", "and", "or", "the", "for", "with", "from", "your", "you", "this",
+    "that", "into", "over", "of", "by", "to", "in", "on", "at", "is", "it", "be",
+    "as", "do", "if", "no", "so", "we", "my", "our", "its",
     "pack", "packs", "count", "size", "amazon", "official", "store", "shop",
     "brand", "product", "products", "home", "page", "https", "http", "www",
     "com", "best", "new", "free", "set", "sets", "piece", "pieces",
@@ -474,23 +484,39 @@ _OVERLAP_STOP = frozenset({
 _LINK_KEYS = ("link", "url", "product_link", "store_link")
 
 
+def _brand_tokens(brand: str) -> set[str]:
+    return set(_fold_words(brand).split())
+
+
+def _overlap_tokens(value: str, brand_tokens: set[str]) -> set[str]:
+    """Product words, with stopwords, digits, and the brand name removed.
+
+    "Tea", "oil", and "wax" stay. "The" and "pack" do not. The brand's own
+    tokens do not either, so a title that is only the brand name has nothing
+    left to overlap.
+    """
+
+    found: set[str] = set()
+    for token in _fold_words(value).split():
+        if not token or token.isdigit() or token in _OVERLAP_STOP or token in brand_tokens:
+            continue
+        found.add(token)
+    return found
+
+
 def _evidence_tokens(*groups: Sequence[str], brand: str) -> set[str]:
     """Distinctive words from the category, keywords, and the brand website.
 
     The prospect's own name is not evidence. "Babaco" on a cleanser does not
     overlap a trailer-lock category just because both strings contain the brand.
+    "Acme Tea" does overlap a tea category.
     """
 
-    from outbound_amazon import _clean_name
-
-    brand_tokens = set(_clean_name(brand).split())
+    names = _brand_tokens(brand)
     found: set[str] = set()
     for group in groups:
         for value in group:
-            for token in _clean_name(value).split():
-                if len(token) < 4 or token.isdigit() or token in _OVERLAP_STOP or token in brand_tokens:
-                    continue
-                found.add(token)
+            found.update(_overlap_tokens(value, names))
     return found
 
 
@@ -569,18 +595,12 @@ def _preferred_hit(hits: list[dict[str, Any]], *, evidence: set[str], brand: str
 
 
 def _topic_overlaps(item: dict[str, Any], evidence: set[str], brand: str) -> bool:
-    from outbound_amazon import _as_text, _clean_name, _first_present
+    from outbound_amazon import _as_text, _first_present
 
     if not evidence:
         return False
-    brand_tokens = set(_clean_name(brand).split())
     title = _as_text(_first_present(item, ("title", "name"))[0])
-    text = _clean_name(f"{title} {_category_text(item)}")
-    listing = {
-        token
-        for token in text.split()
-        if len(token) >= 4 and token not in _OVERLAP_STOP and token not in brand_tokens
-    }
+    listing = _overlap_tokens(f"{title} {_category_text(item)}", _brand_tokens(brand))
     return bool(listing & evidence)
 
 
@@ -604,21 +624,23 @@ def _is_corroborated(
 def _is_name_hit(item: dict[str, Any], candidates: list[str], brand: str) -> bool:
     """True when the row shares the prospect's name and nothing more."""
 
-    from outbound_amazon import _as_text, _clean_name, _compact, _first_present
+    from outbound_amazon import _as_text, _first_present
 
     field = _brand_field(item)
-    title = _clean_name(_as_text(_first_present(item, ("title", "name"))[0]))
+    title = _fold_words(_as_text(_first_present(item, ("title", "name"))[0]))
     if field and _brand_field_aligns([brand], field):
         return True
-    tokens = _clean_name(brand).split()
+    tokens = _fold_words(brand).split()
+    # The first token of a longer name is only a partial match once it is
+    # long enough to be its own brand. Exact equality is handled above.
     if field and len(tokens) > 1 and field == _identity(tokens[0]) and len(field) >= 4:
         return True
     for cand in candidates:
-        cleaned = _clean_name(cand)
+        cleaned = _fold_words(cand)
         cand_norm = _identity(cand)
         if field and cand_norm and field == cand_norm:
             return True
-        if len(cand_norm) >= 4 and (title == cleaned or title.startswith(cleaned + " ")):
+        if len(cand_norm) >= 4 and cleaned and (title == cleaned or title.startswith(cleaned + " ")):
             return True
     return False
 
