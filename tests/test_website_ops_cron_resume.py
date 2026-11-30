@@ -976,6 +976,76 @@ def test_timed_out_report_worker_does_not_write_artifacts(tmp_path, monkeypatch)
     assert not report_dir.exists() or not any(report_dir.glob("*.json"))
 
 
+def test_abandoned_finalize_worker_does_not_complete_the_cursor(tmp_path, monkeypatch) -> None:
+    """Email that outlives the finalize allowance must not mark the pipeline complete."""
+
+    monkeypatch.setattr(
+        "sales_support_agent.services.website_ops.WEBSITE_OPS_STAGE_INNER_TIMEOUT_SECONDS",
+        0.25,
+    )
+    monkeypatch.setattr(
+        "sales_support_agent.services.website_ops.WEBSITE_OPS_FINALIZE_MIN_SECONDS",
+        0.05,
+    )
+    root = tmp_path / "ops"
+    settings = _settings(root)
+    state = root / "state"
+    state.mkdir(parents=True)
+    cursor_path = state / "website_ops_daily_pipeline.json"
+    cursor_path.write_text(
+        json.dumps(
+            {
+                "run_date": "2026-11-26",
+                "next_stage": "finalize",
+                "executed_actions": [],
+                "has_baseline": False,
+                "monitored_urls": ["https://example.com/"],
+                "observations": [],
+                "report": _fake_report(),
+            }
+        ),
+        encoding="utf-8",
+    )
+    release = Event()
+
+    def slow_email(*args, **kwargs):
+        release.wait(30)
+        return {"attempted": False, "sent": False, "reason": "late"}
+
+    started = time.monotonic()
+    try:
+        with (
+            patch(
+                "sales_support_agent.services.website_ops.reconcile_codex_publications",
+                return_value=[],
+            ),
+            patch(
+                "sales_support_agent.services.website_ops.send_website_ops_report_email",
+                side_effect=slow_email,
+            ),
+        ):
+            result = run_website_ops(
+                settings,
+                mode="daily",
+                deadline=started + 500,
+                clock=time.monotonic,
+                business_date=date(2026, 11, 26),
+            )
+        paused = json.loads(cursor_path.read_text(encoding="utf-8"))
+        assert paused["next_stage"] == "finalize"
+        paused["owner"] = "newer-pulse"
+        cursor_path.write_text(json.dumps(paused), encoding="utf-8")
+    finally:
+        release.set()
+    time.sleep(0.4)
+
+    assert result.report["run_outcome"]["resume_required"] is True
+    assert result.report["run_outcome"]["last_stage"] == "finalize"
+    saved = json.loads(cursor_path.read_text(encoding="utf-8"))
+    assert saved["next_stage"] == "finalize"
+    assert saved["owner"] == "newer-pulse"
+
+
 def test_http_trigger_labels_vercel_get_and_render_post(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(
         "sales_support_agent.api.website_ops_jobs_router.WEBSITE_OPS_PULSE_HOURS",

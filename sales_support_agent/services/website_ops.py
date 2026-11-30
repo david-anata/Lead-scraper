@@ -2369,7 +2369,6 @@ def run_website_ops(
             mode=mode,
             report=enriched_report,
         )
-        _clear_pipeline_cursor(settings, mode, run_date)
         return WebsiteOpsActionResult(
             ok=enriched_report["run_outcome"]["status"] != FAILED_OUTCOME,
             message=str(enriched_report["run_outcome"]["summary"]),
@@ -2377,13 +2376,18 @@ def run_website_ops(
         )
 
     try:
-        return _call_with_stage_timeout(
+        result = _call_with_stage_timeout(
             allowance,
             _run_finalize_stage,
             cancel=finalize_cancel,
         )
     except _StageBudgetPause:
         return pause("finalize")
+    # Only the caller that still owns the stage may mark it complete. An
+    # abandoned worker can return from email after the pulse has paused, and
+    # must not replace the resumable cursor.
+    _clear_pipeline_cursor(settings, mode, run_date)
+    return result
 
 
 def _status_chip(value: str) -> str:
