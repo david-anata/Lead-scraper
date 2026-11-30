@@ -132,6 +132,9 @@ def render_offer_section(
     """
     if lead_with_agency:
         include_trial = False
+    from sales_support_agent.services.deck.formatting import DEFAULT_CUSTOM_OFFERS
+
+    agency = DEFAULT_CUSTOM_OFFERS[0]
     follow_up = next_follow_up_date(generated)
     follow_up_label = _e(follow_up.strftime("%A, %B %-d"))
     follow_up_copy = _e(impact) if impact else "We review this analysis and your first sync together."
@@ -170,11 +173,21 @@ def render_offer_section(
         follow_up_num = "2"
     else:
         trial_card = ""
-        heading = _head(
-            "Offer and pricing",
-            "Selected engagement",
-            "The commercial terms below are the offer selected for this brand.",
-        )
+        if lead_with_agency:
+            heading = _head(
+                "Offer and pricing",
+                f"Agency launch: {agency['title']}",
+                (
+                    f"{agency['description']} {agency['price_label']}: {agency['price']}. "
+                    f"{agency['commission_label']}: {agency['commission']}."
+                ),
+            )
+        else:
+            heading = _head(
+                "Offer and pricing",
+                "Selected engagement",
+                "The commercial terms below are the offer selected for this brand.",
+            )
         trial_step = ""
         follow_up_num = "1"
     return f"""

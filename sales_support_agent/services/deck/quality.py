@@ -150,6 +150,22 @@ _IMAGE_PLACEHOLDER_RE = re.compile(
     r"no image available|no product image available|no-product-image-available",
     re.IGNORECASE,
 )
+_INTERNAL_INPUT_RE = re.compile(
+    r"competitor and market metrics are left out"
+    r"|no amazon market export"
+    r"|no competitor export"
+    r"|benchmark column"
+    r"|store copy only"
+    r"|no category benchmark is attached"
+    r"|search volume is not in this deck"
+    r"|until an export supplies"
+    r"|until a keyword export"
+    r"|competitor metrics stay out"
+    r"|no competitor metrics"
+    r"|no market export was supplied"
+    r"|category revenue, units, and competitor counts stay out",
+    re.IGNORECASE,
+)
 _BLOCK_TAG_RE = re.compile(
     r"<(?P<tag>p|li|h2|h3)\b[^>]*>(?P<body>.*?)</(?P=tag)>",
     re.IGNORECASE | re.DOTALL,
@@ -239,8 +255,11 @@ def assess_deck_content(html: str, *, amazon_presence: str = "") -> list[str]:
 
     if asserts_amazon_absence(text) and str(amazon_presence or "") != "absent":
         findings.append("unconfirmed Amazon absence")
-    if _IMAGE_PLACEHOLDER_RE.search(text):
+    visible = _TAG_RE.sub(" ", _STYLE_OR_SCRIPT_RE.sub(" ", text))
+    if _IMAGE_PLACEHOLDER_RE.search(visible):
         findings.append("image placeholder")
+    if _INTERNAL_INPUT_RE.search(visible):
+        findings.append("internal input")
     duplicate = _duplicate_block(text)
     if duplicate:
         findings.append("duplicate block")

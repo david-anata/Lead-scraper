@@ -237,10 +237,7 @@ def _build_target_snapshot_text(
             f"{brand_name} is already on Amazon. The sections below use the confirmed listings "
             "rather than repeating the summary."
         )
-    site_line = (
-        f"{_brand_product_reference(brand_name)} is described from its own site. "
-        "This deck does not show a category benchmark unless a competitor export supplies one."
-    )
+    site_line = f"{_brand_product_reference(brand_name)} is described from its own site."
     if amazon_status == "absent":
         return f"{site_line} {brand_name} is not an Amazon seller."
     return site_line
@@ -284,24 +281,21 @@ def _build_executive_summary(
         absence = f" {brand_name} is not an Amazon seller." if amazon_status == "absent" else ""
         return (
             f"This is an Amazon launch plan for {brand_name}, built from the brand's own store. "
-            "It uses the products and positioning on the site, a channel plan, and how Anata's software "
-            "and Agency team would launch the brand and run ads. Case studies later in the deck use "
-            "published results only. Competitor and market metrics are left out."
+            "It uses the products and positioning on the site, a channel plan, and how Anata's "
+            "Agency team would launch the brand and run ads."
             f"{absence}"
         )
     if launch_mode and not xray_report.market_evidence_sufficient:
         absence = f" {brand_name} is not an Amazon seller." if amazon_status == "absent" else ""
         return (
             f"This analysis treats {brand_name} as a market-entry brand and outlines the "
-            "first launch-page and measurement actions. Market-size and competitor-benchmark "
-            "claims are withheld until enough relevant products are verified."
+            "first launch-page and measurement actions."
             f"{absence}"
         )
     if not xray_report.market_evidence_sufficient:
         return (
             f"This analysis confirms {_brand_product_reference(brand_name)} and outlines the "
-            "first listing and measurement actions. Market-size and competitor-benchmark "
-            "claims are withheld until enough relevant products are verified."
+            "first listing and measurement actions."
         )
     if launch_mode:
         absence = f" {brand_name} is not an Amazon seller." if amazon_status == "absent" else ""
@@ -334,8 +328,7 @@ def _build_advertising_summary(
         if not xray_report.market_evidence_sufficient:
             absence = " There is no Amazon listing to clean up yet." if amazon_status == "absent" else ""
             return (
-                "Advertising should follow the launch page and measurement setup. "
-                "Validate category terms against qualified competitors or Helium 10 data before scaling spend."
+                "Advertising should follow the launch page and measurement setup."
                 f"{absence}"
             )
         return (
@@ -344,8 +337,7 @@ def _build_advertising_summary(
         )
     if not xray_report.market_evidence_sufficient:
         return (
-            "Advertising should follow listing cleanup and measurement setup. "
-            "Validate category terms against qualified competitors or Helium 10 data before scaling spend."
+            "Advertising should follow listing cleanup and measurement setup."
         )
     return (
         f"Advertising should follow listing cleanup. Once the PDP is aligned, lean into {top_keyword} and the adjacent high-volume terms while exploiting low-review competitors in the category."
@@ -386,7 +378,7 @@ def render_dtc_channel_plan(
         '<p class="eyebrow">Channel plan</p>'
         f'<h2 class="slide-title">How Anata would launch {html.escape(brand)} on Amazon</h2>'
         "</div>"
-        "<p class=\"caption\">Built from the brand's own store. Competitor and market metrics are left out.</p>"
+        "<p class=\"caption\">Built from the products and positioning on the brand's own store.</p>"
         "</header>"
         "<ul class=\"cklist\">"
         f"<li><strong>Products and positioning.</strong> {html.escape(positioning)}</li>"
@@ -408,8 +400,7 @@ def _build_expected_impact_summary(
 ) -> str:
     if market_mode == "dtc":
         return (
-            "The first work is the Amazon listing, the image stack, and the measurement setup. "
-            "No growth figure is shown, because no market export was supplied."
+            "The first work is the Amazon listing, the image stack, and the measurement setup."
         )
     if not xray_report.market_evidence_sufficient:
         return "The first priority is validating the comparison set and baseline before forecasting growth."
@@ -616,7 +607,7 @@ def _build_observed_marketplace_keyword_rows(products: list[XrayProduct]) -> lis
             f"{count} of {total_titles}",
             f"{count / total_titles * 100:.0f}%",
             "Competitor titles",
-            "Validate in Helium 10 before forecasting volume",
+            "Language from competing listings",
         ])
     return rows
 def _build_seo_recommendations(
@@ -636,7 +627,7 @@ def _build_seo_recommendations(
     if not xray_report.market_evidence_sufficient and not has_keyword_export:
         return [
             f"Use the words already on the store page in the launch title. Current page title: '{cleaned_title}'.",
-            "Search volume is not in this deck. Do not forecast keyword demand until a keyword export is attached.",
+            "Use the store's own product names in the first bullets.",
         ]
     title_misses = list(search_insights.get("title_misses", []))
     copy_misses = list(search_insights.get("copy_misses", []))
@@ -1372,6 +1363,22 @@ def _build_search_insights(
         "copy_hits": [target["label"] for target in copy_targets if _copy_target_is_present(target, description_lc)],
         "copy_misses": [target["label"] for target in copy_targets if not _copy_target_is_present(target, description_lc)],
     }
+def split_finding_text(text: str, *, limit: int = 72) -> tuple[str, str]:
+    """Split a finding into a heading and a body on a sentence or word boundary."""
+
+    cleaned = " ".join(str(text or "").split()).strip()
+    if len(cleaned) <= limit:
+        return cleaned, ""
+    window = cleaned[: limit + 1]
+    sentence = max(window.rfind(". "), window.rfind("! "), window.rfind("? "))
+    if sentence >= 24:
+        return cleaned[: sentence + 1].strip(), cleaned[sentence + 2 :].strip()
+    space = window.rfind(" ")
+    if space >= 12:
+        return cleaned[:space].strip(), cleaned[space + 1 :].strip()
+    return cleaned, ""
+
+
 def _build_target_opportunities(
     *,
     comparison_mode: str,
@@ -1387,15 +1394,12 @@ def _build_target_opportunities(
     reviews_supported: bool = False,
     amazon_status: str = "",
     amazon_listings: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None = None,
+    site_strengths: list[str] | None = None,
 ) -> tuple[list[str], list[str]]:
-    strengths: list[str] = []
+    strengths: list[str] = [item for item in (site_strengths or []) if str(item).strip()]
     gaps: list[str] = []
     launch_mode = comparison_mode == "concept_only"
-    if image_supported and hero_product.image_url:
-        if launch_mode:
-            strengths.append("The product already has a usable primary image, so launch creative can focus on sequencing and proof.")
-        else:
-            strengths.append("The listing already has a usable primary image, so the creative refresh can focus on sequencing and proof.")
+    del image_supported
     price_summary = _build_price_comparison_summary(
         hero_price=price_label or hero_product.price,
         market_average_price=market_average_price,
@@ -1414,24 +1418,9 @@ def _build_target_opportunities(
         if not any("already sells on Amazon" in item for item in strengths):
             strengths.append("The live listings are the starting point for the launch page and the measurement setup.")
     if comparison_mode == "live_unmatched":
-        gaps.append("The live Amazon target was not matched in the current niche export, so the benchmark column uses the top page-one competitor while direct target data fills identity, BSR, rating, and review signals where available.")
+        gaps.append("The listing is not in the comparison set. Rank, rating, and review signals still come from the listing itself.")
     elif comparison_mode == "concept_only":
-        if amazon_status == "absent" and best_seller is not None:
-            gaps.append(
-                "The prospect is not currently visible in the Amazon market set, so the benchmark column uses the top page-one competitor. This brand does not sell on Amazon yet."
-            )
-        elif amazon_status == "absent":
-            gaps.append(
-                "This brand does not sell on Amazon yet, and no competitor export was supplied, so there is no benchmark column."
-            )
-        elif best_seller is not None:
-            gaps.append(
-                "The benchmark column uses the top page-one competitor."
-            )
-        else:
-            gaps.append(
-                "No competitor export was supplied, so there is no benchmark column."
-            )
+        gaps.append("The Amazon launch page still needs a title, an image stack, and the offer written in the store's own words.")
     if not hero_product.description:
         if launch_mode:
             gaps.append("The product story does not yet carry enough detail for a launch page; the offer and support content still need to be written.")

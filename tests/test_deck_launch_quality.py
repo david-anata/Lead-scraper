@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import unittest
+from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 import sys
@@ -13,7 +14,16 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from sales_support_agent.services.deck.calendar import refresh_stale_follow_up
-from sales_support_agent.services.deck.catalog import CatalogProduct, gather_catalog, named_product_title
+from sales_support_agent.services.deck.catalog import (
+    CatalogProduct,
+    apply_catalog_to_hero,
+    brand_strengths,
+    complete_sentences,
+    gather_catalog,
+    named_product_title,
+    resolve_public_site,
+    score_amazon_readiness,
+)
 from sales_support_agent.services.deck.quality import assess_deck_content, public_deck_block_reason
 from sales_support_agent.services.deck.sections import renumber_rendered_sections
 
@@ -42,7 +52,7 @@ class CatalogAndCopyTests(unittest.TestCase):
 
     def test_shopify_catalog_reads_product_pages_not_the_homepage(self) -> None:
         pages = {
-            "https://example.test/products.json?limit=8": (
+            "https://example.test/products.json?limit=10": (
                 200,
                 "application/json",
                 '{"products":[{"title":"Steel cargo lock","handle":"steel-cargo-lock",'
@@ -58,6 +68,129 @@ class CatalogAndCopyTests(unittest.TestCase):
         self.assertEqual([item.name for item in products], ["Steel cargo lock"])
         self.assertEqual(products[0].image_url, "https://cdn.example.test/lock.jpg")
         self.assertEqual(products[0].price, "$42.00")
+
+    def test_readiness_uses_each_catalog_signal(self) -> None:
+        priced, priced_channel, priced_reasons = score_amazon_readiness("Floor safe", "A compact safe.", "$120")
+        self_install, _, self_reasons = score_amazon_readiness("Plug-in OBD tracker", "Simple plug'n play tracker.", "")
+        installed, installed_channel, _ = score_amazon_readiness(
+            "Video telematics",
+            "Professional install and hardwired. Call for quote.",
+            "",
+        )
+        subscription, subscription_channel, _ = score_amazon_readiness(
+            "Fleet tracker",
+            "Requires a monthly service plan.",
+            "$40",
+        )
+        quote_only, quote_channel, _ = score_amazon_readiness("Warehouse unit", "Contact for pricing.", "")
+        self.assertGreater(priced, 0)
+        self.assertIn("list price", priced_reasons)
+        self.assertEqual(priced_channel, "")
+        self.assertGreater(self_install, 0)
+        self.assertIn("self-install", self_reasons)
+        self.assertLess(installed, 0)
+        self.assertEqual(installed_channel, "dealer channel")
+        self.assertLess(subscription, self_install)
+        self.assertEqual(subscription_channel, "dealer channel")
+        self.assertEqual(quote_channel, "dealer channel")
+
+    def test_fixture_catalog_leads_with_self_install_products(self) -> None:
+        pages = {
+            "https://brand.example/": (
+                200,
+                "text/html",
+                "<a href='/product/obd'>OBD</a>"
+                "<a href='/product/lock'>Lock</a>"
+                "<a href='/product/safe'>Safe</a>"
+                "<a href='/product/video'>Video</a>"
+                "<a href='/product/fleet'>Fleet</a>",
+            ),
+            "https://brand.example/product/obd": _product_page("Plug-in OBD tracker", "A simple plug'n play tracker.", ""),
+            "https://brand.example/product/lock": _product_page("TRUK-LOK truck-bed lock", "Self-install lock for a truck bed.", "$89.00"),
+            "https://brand.example/product/safe": _product_page("Floor safe", "A compact safe for the cab.", "$120.00"),
+            "https://brand.example/product/video": _product_page("Video telematics", "Professional install and hardwired.", ""),
+            "https://brand.example/product/fleet": _product_page("Hardwired fleet tracker", "Monthly service plan. Request a quote.", ""),
+        }
+
+        def fetch(url: str):
+            return pages.get(url, (404, "text/html", ""))
+
+        names = [item.name for item in gather_catalog("https://brand.example", fetch=fetch)]
+        self.assertEqual(
+            names[:3],
+            ["TRUK-LOK truck-bed lock", "Plug-in OBD tracker", "Floor safe"],
+        )
+        self.assertGreater(names.index("Plug-in OBD tracker"), -1)
+        self.assertGreater(names.index("Video telematics"), names.index("Plug-in OBD tracker"))
+        self.assertGreater(names.index("Hardwired fleet tracker"), names.index("Floor safe"))
+        fleet = next(item for item in gather_catalog("https://brand.example", fetch=fetch) if "fleet" in item.name.casefold())
+        self.assertEqual(fleet.channel, "dealer channel")
+
+    def test_requested_product_url_keeps_that_product(self) -> None:
+        products = (
+            CatalogProduct(name="Plug-in OBD tracker", url="https://brand.example/product/obd", price="$10.00"),
+            CatalogProduct(name="Floor safe", url="https://brand.example/product/safe", price="$20.00"),
+        )
+        @dataclass
+        class _Hero:
+            title: str = "Floor safe"
+            image_url: str = ""
+            image_supported: bool = False
+            price: str = ""
+            price_supported: bool = False
+            description: str = ""
+            source_url: str = "https://brand.example/product/safe"
+
+        updated = apply_catalog_to_hero(_Hero(), products)
+        self.assertEqual(updated.source_url, "https://brand.example/product/safe")
+        self.assertEqual(updated.price, "$20.00")
+
+    def test_redirect_and_canonical_replace_the_requested_host(self) -> None:
+        def fetch(url: str):
+            if "alias.example" in url:
+                return (301, "text/html", "", "https://brand.example/start")
+            if url.startswith("https://brand.example/start"):
+                return (200, "text/html", '<link rel="canonical" href="https://brand.example/">', "")
+            return (404, "text/html", "", "")
+
+        self.assertEqual(resolve_public_site("https://alias.example", fetch=fetch), "https://brand.example/")
+        self.assertEqual(resolve_public_site("https://does-not-resolve.invalid"), "")
+
+    def test_blurb_keeps_the_last_full_sentence(self) -> None:
+        cleaned = complete_sentences("Locks since 1930. Contact the team […]" )
+        self.assertEqual(cleaned, "Locks since 1930.")
+        self.assertNotIn("[", cleaned)
+
+    def test_strengths_come_from_site_facts(self) -> None:
+        strengths = brand_strengths(
+            description="Established 1984. The line is covered by patents.",
+            products=[{"name": "Lock"}, {"name": "Safe"}, {"name": "Seal"}],
+        )
+        self.assertIn("The brand has operated since 1984.", strengths)
+        self.assertIn("The site cites patent protection.", strengths)
+        self.assertIn("The public catalog names 3 products.", strengths)
+
+    def test_finding_split_stops_on_a_word(self) -> None:
+        from sales_support_agent.services.deck.dataset import split_finding_text
+
+        text = "The product already has a usable primary image, so launch creative can focus on sequencing and proof."
+        head, body = split_finding_text(text)
+        self.assertFalse(head.endswith("creati"))
+        self.assertFalse(body.startswith("ve"))
+        self.assertTrue(text.startswith(head))
+        self.assertEqual(text[len(head):].lstrip(), body)
+
+    def test_internal_input_phrases_fail_the_gate(self) -> None:
+        phrases = (
+            "Competitor and market metrics are left out",
+            "No Amazon market export is attached, so category revenue, units, and competitor counts are left out.",
+            "No competitor export was supplied, so there is no benchmark column",
+            "Store copy only. Category revenue, units, and competitor counts stay out until an export supplies them",
+            "Quoted from the brand site. No category benchmark is attached.",
+            "Search volume is not in this deck. Do not forecast keyword demand until a keyword export is attached.",
+        )
+        for phrase in phrases:
+            self.assertIn("internal input", assess_deck_content(f"<p>{phrase}</p>"), phrase)
 
     def test_b2b_catalog_without_matching_studies_says_so(self) -> None:
         from sales_support_agent.services.deck.agency_sections import render_case_studies_section
@@ -124,6 +257,21 @@ class CatalogAndCopyTests(unittest.TestCase):
         self.assertIn("Section 03 · Offers", rendered)
 
 
+def _product_page(name: str, description: str, price: str) -> tuple[int, str, str]:
+    offer = ""
+    if price:
+        amount = price.replace("$", "").replace(",", "")
+        offer = f',"offers":{{"price":"{amount}","priceCurrency":"USD"}}'
+    body = (
+        '<script type="application/ld+json">'
+        f'{{"@type":"Product","name":"{name}","description":"{description}"{offer},'
+        f'"image":"https://cdn.example.test/item.jpg"}}'
+        "</script>"
+        f"<p>{description}</p>"
+    )
+    return (200, "text/html", body)
+
+
 def _catalog() -> tuple[CatalogProduct, ...]:
     return (
         CatalogProduct(
@@ -181,7 +329,7 @@ class LaunchDeckTests(unittest.TestCase):
             brand_name="Example Brand",
             title="Home - Example Brand",
             source_url="https://example.test",
-            description="Commercial cargo and logistics security equipment.",
+            description="Commercial cargo and logistics security equipment. The brand has operated since 1998 and holds patents on the lock line.",
             price="",
             dimensions="",
             image_url="",
@@ -235,6 +383,29 @@ class LaunchDeckTests(unittest.TestCase):
         self.assertNotIn("DYI", visible)
         self.assertIn("DIY", story)
         self.assertIn("offer-card featured", html)
+        self.assertIn("Agency launch: DFY", html)
+        self.assertNotIn("Start with the platform", html)
+        self.assertNotIn("Sync, Analyze, Decide, Act, Confirm", html)
+        self.assertIn("The brand has operated since 1998.", html)
+        self.assertIn("The site cites patent protection.", html)
+        self.assertNotIn("usable primary image", html)
+        self.assertIn('<span class="num">01</span> ', html)
+        self.assertIn("Steel cargo lock", html)
+        self.assertIn("$42.00", html)
+        self.assertNotIn("[…]", html)
+        self.assertNotIn("[...]", html)
+        visible_copy = re.sub(r"<style\b[^>]*>.*?</style>", " ", html, flags=re.I | re.S)
+        visible_copy = re.sub(r"<script\b[^>]*>.*?</script>", " ", visible_copy, flags=re.I | re.S)
+        for phrase in (
+            "Competitor and market metrics are left out",
+            "No Amazon market export",
+            "benchmark column",
+            "Store copy only",
+            "No category benchmark is attached",
+            "Search volume is not in this deck",
+            "no competitor metrics",
+        ):
+            self.assertNotIn(phrase, visible_copy)
         featured = html.split("offer-card featured", 1)[1][:400]
         self.assertIn("DFY", featured)
         self.assertIn("$3,000", featured)

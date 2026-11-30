@@ -733,7 +733,17 @@ def _offer(payload: dict[str, Any], urls: dict[str, str]) -> str:
             f"<a class='cta primary' href='{_e(urls['booking'])}' target='_blank' rel='noreferrer'>"
             f"{_e(lead.get('cta_text') or 'Schedule kickoff')}</a></div>"
         )
-        return _slide(8, "offer", "Offer and pricing", "Selected engagement", body, urls)
+        from sales_support_agent.services.deck.formatting import DEFAULT_CUSTOM_OFFERS
+
+        agency = DEFAULT_CUSTOM_OFFERS[0]
+        return _slide(
+            8,
+            "offer",
+            "Offer and pricing",
+            f"Agency launch: {lead.get('title') or agency['title']}",
+            body,
+            urls,
+        )
     included = _list(
         [
             "Anata Intelligence for 14 days, free. Card on file, cancel anytime.",
@@ -886,21 +896,25 @@ def render_intelligence_v2_deck(
     brand = str(target.get("brand_name") or "").strip() or "Your brand"
     urls = resolve_cta_urls(settings)
     findings = build_findings(payload)
+    amazon_status = _amazon_presence(payload)
     slides = [
         _cover(payload, brand, findings, urls, generated_on),
         _snapshot(payload, link_check, urls),
         _market(payload, urls),
         _search(payload, urls),
-        _method(urls),
+    ]
+    nav_items = [("cover", "Summary"), ("snapshot", "Snapshot"), ("market", "Market"), ("search", "Search")]
+    if amazon_status != "absent":
+        slides.append(_method(urls))
+        nav_items.append(("method", "How it works"))
+    slides.extend([
         _plan(payload, urls),
         _proof(payload, urls),
         _offer(payload, urls),
-        _next(urls, generated_on, launch_mode=_launch_mode(payload), amazon_presence=_amazon_presence(payload)),
-    ]
-    nav = "".join(
-        f"<a href='#{key}'>{label}</a>"
-        for key, label in (("cover", "Summary"), ("snapshot", "Snapshot"), ("market", "Market"), ("search", "Search"), ("method", "How it works"), ("plan", "14 days"), ("proof", "Proof"), ("offer", "Pricing"), ("next", "Next steps"))
-    )
+        _next(urls, generated_on, launch_mode=_launch_mode(payload), amazon_presence=amazon_status),
+    ])
+    nav_items.extend([("plan", "14 days"), ("proof", "Proof"), ("offer", "Pricing"), ("next", "Next steps")])
+    nav = "".join(f"<a href='#{key}'>{label}</a>" for key, label in nav_items)
     description = str(share_preview.get("description") or f"{brand} brand analysis by Anata Intelligence.")
     og_title = share_preview.get("title") or title
     meta = (
