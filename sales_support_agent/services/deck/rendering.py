@@ -684,6 +684,17 @@ def _product_to_gallery_item(product: XrayProduct) -> dict[str, str]:
         "image_url": product.image_url,
         "meta": f"{product.revenue_label} revenue · {product.bsr_label} BSR",
     }
+def listing_image_marker(url: str) -> str:
+    """Record whether a shown listing has a real image URL.
+
+    The content gate reads this attribute. Fallback copy is not the signal.
+    """
+
+    cleaned = str(url or "").strip()
+    state = "present" if cleaned.startswith(("http://", "https://")) else "missing"
+    return f' data-listing-image="{state}"'
+
+
 def _render_gallery_card(item: dict[str, Any]) -> str:
     """PR36: emit `.gallery-item` / `.pic` / `.meta` markup so deck.css's
     1:1 aspect-ratio + `object-fit: contain` rules apply. The old
@@ -696,14 +707,20 @@ def _render_gallery_card(item: dict[str, Any]) -> str:
         if image_url
         else "&nbsp;"
     )
-    title = html.escape(_trim_text(str(item.get("title", "")), 40))
+    raw_title = str(item.get("title", "") or "")
+    title = html.escape(_trim_text(raw_title, 40))
+    title_attr = (
+        f' data-product-title="{html.escape(raw_title, quote=True)}"'
+        if raw_title and item.get("brand_listing")
+        else ""
+    )
     subtitle = html.escape(str(item.get("subtitle", "")))
     meta = html.escape(str(item.get("meta", "")))
     return (
-        "<article class='gallery-item'>"
+        f"<article class='gallery-item'{listing_image_marker(image_url)}>"
         f"<div class='pic'>{media}</div>"
         "<div class='meta'>"
-        f"<span class='n'>{title}</span>"
+        f"<span class='n'{title_attr}>{title}</span>"
         + (f"<div>{subtitle}</div>" if subtitle else "")
         + (f"<div class='muted small'>{meta}</div>" if meta else "")
         + "</div>"
@@ -993,7 +1010,10 @@ def render_visual_proof_panel(
     target_image = str(target.get("image_url") or "").strip()
     unnamed = "The product" if launch_mode else "Your listing"
     target_brand = str(target.get("brand_name") or unnamed).strip()
-    target_title = str(target.get("title") or target.get("asin") or unnamed).strip()
+    from sales_support_agent.services.deck.formatting import usable_product_title
+
+    safe_title = usable_product_title(str(target.get("title") or ""), brand=target_brand)
+    target_title = safe_title or str(target.get("asin") or "").strip()
 
     bs_image = ""
     bs_brand = ""
@@ -1008,7 +1028,7 @@ def render_visual_proof_panel(
             return f"<img src='{html.escape(url, quote=True)}' alt='{html.escape(target_title)}' />"
         if missing_image_asset:
             return missing_image_asset
-        return "<div class='image-fallback'>No image available</div>"
+        return "<div class='image-fallback' aria-hidden='true'></div>"
 
     # Pick the first concrete CRO recommendation and the first creative
     # recommendation as the visual-proof captions. Skip generic ones that
@@ -1038,11 +1058,11 @@ def render_visual_proof_panel(
     return (
         "<div class='visual-proof-panel'>"
         "<div class='visual-proof-grid'>"
-        "<figure class='visual-proof-card visual-proof-target'>"
+        f"<figure class='visual-proof-card visual-proof-target'{listing_image_marker(target_image)}>"
         f"<div class='visual-proof-thumb'>{_media(target_image)}</div>"
         "<figcaption>"
         f"<span class='eyebrow-subtle'>{'Launch product' if launch_mode else 'Your listing today'}</span>"
-        f"<strong>{html.escape(_trim_text(target_title, 48))}</strong>"
+        f"{'<strong data-product-title=\"' + html.escape(safe_title, quote=True) + '\">' + html.escape(_trim_text(safe_title, 48)) + '</strong>' if safe_title else ''}"
         f"<span class='muted'>{html.escape(target_brand)}</span>"
         "</figcaption>"
         "</figure>"

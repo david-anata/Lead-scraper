@@ -753,13 +753,14 @@ def test_yes_sends_a_dtc_deck_the_public_page_would_serve():
         lead_info=lambda _e: {"first_name": "Ann", "company": "Huppy", "domain": "huppy.com"},
         run_mode="live", build_deck=lambda **_kw: DtcDeck(),
     )
-    assert out["replied"] == 1 and out["held"] == 0
-    assert client.replies and DECK in client.replies[0]["body"]
+    assert out["replied"] == 0 and out["held"] == 1
+    assert client.replies == []
     with engine.connect() as conn:
-        status, url = conn.execute(text(
-            "SELECT status, deck_url FROM abby_deck_sends"
+        status, url, detail = conn.execute(text(
+            "SELECT status, deck_url, detail FROM abby_deck_sends"
         )).one()
-    assert status == "sent" and url == DECK
+    assert status == "held_for_review" and url == DECK
+    assert "needs_market_data" in detail
 
 
 def test_yes_holds_when_amazon_absence_is_not_confirmed():

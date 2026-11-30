@@ -411,18 +411,32 @@ def _image_count(product: dict[str, Any], fallback_image: str) -> int | None:
     return None
 
 
+def _image_link(value: Any) -> str:
+    """A product image URL from a Rainforest image field."""
+
+    if isinstance(value, str) and value.strip().startswith(("http://", "https://")):
+        return value.strip()
+    if isinstance(value, dict):
+        link = str(value.get("link") or value.get("url") or "").strip()
+        if link.startswith(("http://", "https://")):
+            return link
+    return ""
+
+
 def _listing_from_search(item: dict[str, Any]) -> dict[str, Any]:
     rating = item.get("rating")
     reviews = item.get("ratings_total")
     if reviews is None:
         reviews = item.get("reviews") or item.get("review_count")
+    image_url = _image_link(item.get("image"))
     return {
         "asin": str(item.get("asin") or "").strip(),
         "title": str(item.get("title") or item.get("name") or "").strip(),
         "rating": float(rating) if isinstance(rating, (int, float)) else None,
         "review_count": int(reviews) if isinstance(reviews, int) else None,
         "price": _price_label(item.get("price")),
-        "image_count": 1 if str(item.get("image") or "").strip() else None,
+        "image_url": image_url,
+        "image_count": 1 if image_url else None,
     }
 
 
@@ -460,6 +474,10 @@ def _enrich_listing(client: Any, item: dict[str, Any]) -> dict[str, Any]:
     images = _image_count(product, str(item.get("image") or ""))
     if images is not None:
         listing["image_count"] = images
+    main = product.get("main_image") if isinstance(product.get("main_image"), dict) else {}
+    image_url = _image_link(main) or _image_link((product.get("images") or [None])[0] if isinstance(product.get("images"), list) else None)
+    if image_url:
+        listing["image_url"] = image_url
     return listing
 
 

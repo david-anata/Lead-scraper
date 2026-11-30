@@ -118,7 +118,11 @@ from sales_support_agent.services.deck.formatting import (  # noqa: F401
     extract_short_product_name,
     scrub_scraped_page_chrome,
     strategy_deck_title,
+    looks_like_site_title,
+    price_label_is_placeholder,
+    strip_pack_text,
     strip_site_title_noise,
+    usable_product_title,
     usable_short_name,
     _trim_text,
 )
@@ -135,6 +139,7 @@ from sales_support_agent.services.deck.rendering import (  # noqa: F401
     _render_gallery_card,
     _render_help_badge,
     _render_hero_media,
+    listing_image_marker,
     _render_keyword_table,
     _render_metric_card,
     _render_niche_summary_row,
@@ -1030,7 +1035,7 @@ class DeckGenerationService:
             )
         display_title = _clean_listing_title(target_title)
         if launch_source:
-            display_title = strip_site_title_noise(display_title, brand=explicit_brand or target_brand)
+            display_title = usable_product_title(display_title, brand=explicit_brand or target_brand)
         if _looks_like_raw_asin_label(display_title):
             fallback_phrase = keyword_report.keywords[0].phrase if keyword_report and keyword_report.keywords else ""
             if fallback_phrase:
@@ -1117,6 +1122,7 @@ class DeckGenerationService:
         )
         if (
             is_zero_dollar(target_price_label)
+            or price_label_is_placeholder(target_price_label)
             or target_price_label.strip().lower() in {"unavailable", "n/a", "na", "unknown", "not supplied"}
         ):
             target_price_label = ""
@@ -1241,9 +1247,52 @@ class DeckGenerationService:
             if not target_price_label and str(primary_listing.get("price") or "").strip():
                 target_price_label = str(primary_listing["price"]).strip()
                 price_source = "amazon_listing"
-            listing_title = str(primary_listing.get("title") or "").strip()
+            listing_title = usable_product_title(str(primary_listing.get("title") or ""), brand=target_brand)
             if listing_title and (not display_title or display_title.lower() == target_brand.lower()):
                 display_title = listing_title
+        from sales_support_agent.services.deck.existing_seller import focus_listing
+
+        focus = focus_listing(amazon_listings) if copy_status == "present" else None
+        if focus:
+            focus_title = usable_product_title(str(focus.get("title") or ""), brand=target_brand)
+            focus_asin = str(focus.get("asin") or "").strip()
+            switching = bool(focus_asin) and focus_asin.upper() != (resolved_target_asin or "").upper()
+            if focus_title:
+                display_title = focus_title
+            elif switching or not display_title:
+                display_title = ""
+            if focus_asin:
+                resolved_target_asin = focus_asin
+            if isinstance(focus.get("rating"), (int, float)):
+                target_rating_label = f"{float(focus['rating']):.1f}"
+            elif switching:
+                target_rating_label = ""
+            if isinstance(focus.get("review_count"), int):
+                target_review_count = int(focus["review_count"])
+            elif switching:
+                target_review_count = None
+            reviews_supported = target_review_count is not None
+            focus_price = str(focus.get("price") or "").strip()
+            if focus_price and not price_label_is_placeholder(focus_price):
+                target_price_label = focus_price
+                price_source = "amazon_listing"
+                price_on_site = False
+                price_supported = not metric_value_is_empty(focus_price)
+            elif switching:
+                target_price_label = ""
+                price_on_site = False
+                price_supported = False
+            focus_image = str(focus.get("image_url") or focus.get("image") or "").strip()
+            if focus_image:
+                target_image_url = focus_image
+                image_supported = True
+            elif switching:
+                target_image_url = ""
+                image_supported = False
+            if switching:
+                target_bsr_label = ""
+                target_revenue_label = ""
+                target_dimensions = ""
         target_state = _resolve_target_state(parsed_target["source_type"], target_row=target_row, hero_product=hero_product)
         if copy_status == "present" and target_state == "concept_only":
             target_state = "matched_market" if target_row is not None else "existing_seller"
@@ -1508,7 +1557,7 @@ class DeckGenerationService:
                 "amazon_presence": amazon_presence.status,
                 "amazon_listings": amazon_listings,
                 "creative_mockup_url": creative_mockup_url,
-                "case_study_url": case_study_url or DEFAULT_CASE_STUDY_URL,
+                "case_study_url": case_study_url or "",
                 "offer_cards": offer_cards,
                 "include_recommended_plan": include_recommended_plan,
                 "growth_plan": growth_plan,
@@ -1665,7 +1714,6 @@ class DeckGenerationService:
         )
         monogram = self._load_brand_asset("assets/monogram.png")
         shipping_os_icon = self._load_brand_asset("assets/shipping-os-icon.png")
-        no_product_image = self._load_brand_asset("assets/no-product-image-available.png")
         stylesheet = self._load_brand_stylesheet()
         favicon_link = load_brand_favicon_link(self.settings)
         keyword_table_rows = payload.get("keyword_table_rows") or []
@@ -1720,7 +1768,7 @@ class DeckGenerationService:
                 'data-market-mode="dtc" data-evidence-status="dtc" data-amazon-presence="present">'
                 '<p class="lab">Existing Amazon seller</p>'
                 '<p class="h">Built from the live listings.</p>'
-                '<p>Amazon search confirmed this brand sells there. Category revenue and competitor counts stay out unless a market export is attached.</p>'
+                '<p>Amazon search confirmed this brand sells there.</p>'
                 '</div>'
             )
         elif market_mode == "dtc":
@@ -1729,7 +1777,7 @@ class DeckGenerationService:
                 'data-market-mode="dtc" data-evidence-status="dtc">'
                 '<p class="lab">Amazon launch plan</p>'
                 '<p class="h">Built from the brand store.</p>'
-                '<p>No Amazon market export is attached, so category revenue, units, and competitor counts are left out.</p>'
+                '<p>Built from the brand store.</p>'
                 '</div>'
             )
         comparison_total = xray_report.total_revenue if market_ready else 0.0
@@ -1761,8 +1809,37 @@ class DeckGenerationService:
                 "shipping_os": shipping_os_icon,
             },
         )
-        gallery_items = [target] + [_product_to_gallery_item(product) for product in primary_competitors[:4]]
-        gallery_html = "".join(_render_gallery_card(item) for item in gallery_items if item)
+        _gallery_target = dict(target)
+        if _existing_seller:
+            _gallery_title = usable_product_title(
+                str(target.get("title") or ""),
+                brand=str(target.get("brand_name") or ""),
+            )
+            if _gallery_title:
+                _gallery_target["brand_listing"] = True
+                _gallery_target["title"] = _gallery_title
+            else:
+                _gallery_target["image_url"] = ""
+        gallery_items = [_gallery_target] + [_product_to_gallery_item(product) for product in primary_competitors[:4]]
+        if _existing_seller:
+            seen_images = {str(item.get("image_url") or "").strip() for item in gallery_items if isinstance(item, dict)}
+            for listing in _amazon_listings:
+                image_url = str(listing.get("image_url") or listing.get("image") or "").strip()
+                title = usable_product_title(str(listing.get("title") or ""), brand=str(target.get("brand_name") or ""))
+                if image_url and image_url not in seen_images and title:
+                    seen_images.add(image_url)
+                    gallery_items.append({
+                        "image_url": image_url,
+                        "title": title,
+                        "subtitle": str(listing.get("asin") or ""),
+                        "meta": "",
+                        "brand_listing": True,
+                    })
+        gallery_html = "".join(
+            _render_gallery_card(item)
+            for item in gallery_items
+            if isinstance(item, dict) and str(item.get("image_url") or "").strip()
+        )
         market_summary_html = "".join(
             _render_metric_card(card) for card in market_cards if not metric_value_is_empty(str(card.get("value", "")))
         )
@@ -1873,18 +1950,28 @@ class DeckGenerationService:
                 line = ", ".join(bit for bit in bits if bit)
                 if line:
                     _brand_facts.append(f"<li>{html.escape(line)}</li>")
-        _brand_copy = (
-            f"<p>{html.escape(_brand_description[:900])}</p>"
-            if _brand_description
-            else "<p>The store page did not expose a product description, so this deck does not guess one.</p>"
-        )
         _brand_heading = str(target.get("brand_name") or target.get("brand") or "Prospect brand").strip()
+        _page_title = str(target.get("title") or "").strip()
+        _quotes_page_title = bool(_page_title) and _page_title.casefold() in _brand_description.casefold()
+        if (
+            not _brand_description
+            or looks_like_site_title(_brand_description, _brand_heading)
+            or looks_like_site_title(_page_title, _brand_heading) and _quotes_page_title
+            or _brand_description.casefold() == _page_title.casefold()
+        ):
+            _brand_copy = (
+                "<p>The brand sells the listings below on Amazon.</p>"
+                if _existing_seller
+                else "<p>The store page is the source for this plan.</p>"
+            )
+        else:
+            _brand_copy = f"<p>{html.escape(_brand_description[:900])}</p>"
         _brand_site_html = (
             '<section class="slide" data-screen-label="01 Brand">'
             '<header class="slide-head"><div class="heading-stack">'
             '<p class="eyebrow">From the store</p>'
             f'<h2 class="slide-title">{html.escape(_brand_heading)}</h2></div>'
-            '<p class="caption">Quoted from the brand site. No category benchmark is attached.</p></header>'
+            '<p class="caption">From the brand store.</p></header>'
             f'{_brand_copy}<ul class="cklist">{"".join(_brand_facts)}</ul></section>'
         )
         comparison_mode = str(target.get("comparison_mode", "") or "")
@@ -1893,7 +1980,7 @@ class DeckGenerationService:
             unique_listings(xray_report.products)[:10] if market_ready else [],
             comparison_total,
         )
-        comparison_table_html = _render_target_comparison_table(target, best_seller, no_product_image)
+        comparison_table_html = _render_target_comparison_table(target, best_seller, "")
         target_identifier = str(target.get("asin") or "").strip()
         resolved_target_title = _clean_listing_title(str(target.get("title", "") or ""))
         if resolved_target_title and not re.fullmatch(r"ASIN\s+[A-Z0-9]{10}", resolved_target_title, flags=re.IGNORECASE):
@@ -1922,7 +2009,16 @@ class DeckGenerationService:
         )
 
         methodology_html = render_methodology_section()
-        case_studies_html = render_case_studies_section(case_study_url, include_trial=_include_trial)
+        _case_blob = " ".join(
+            str(target.get(key) or "")
+            for key in ("store_category", "type", "category_label", "niche_keyword")
+        )
+        _case_blob += " " + " ".join(str(item.get("title") or "") for item in _amazon_listings)
+        case_studies_html = render_case_studies_section(
+            case_study_url,
+            include_trial=_include_trial,
+            category=_case_blob,
+        )
         target_brand_display = str(target.get("brand_name") or target.get("brand") or "Prospect brand").strip()
         cover_title = _trim_text(_clean_listing_title(str(target.get("title", "") or title)), 40)
 
@@ -1975,7 +2071,9 @@ class DeckGenerationService:
         # The seed keyword could be a competitor brand (the "hydroxycut" smell)
         # — using it in the title makes the deck look like it's pitching the
         # wrong category.
-        _niche_label = category_label
+        _niche_label = str(payload.get("category_label") or "").strip()
+        if _niche_label.lower() == "this category":
+            _niche_label = ""
         if market_ready and evidence_status == "ready" and _niche_revenue > 0:
             _exec_headline = f"A {_money_short(_niche_revenue)} monthly category benchmark"
             if _niche_label:
@@ -1985,7 +2083,17 @@ class DeckGenerationService:
         elif market_ready and evidence_status == "directional" and _niche_label:
             _exec_headline = f"A directional benchmark for &ldquo;{html.escape(_niche_label)}.&rdquo;"
         elif market_ready and evidence_status == "directional":
-            _exec_headline = "A directional benchmark from the supplied export."
+            if _niche_revenue > 0 and _listing_count:
+                _exec_headline = (
+                    f"The visible listings show {_money_short(_niche_revenue)} in monthly revenue "
+                    f"across {_listing_count} listings."
+                )
+            elif _niche_revenue > 0:
+                _exec_headline = f"The visible listings show {_money_short(_niche_revenue)} in monthly revenue."
+            elif _listing_count:
+                _exec_headline = f"The visible set covers {_listing_count} listings."
+            else:
+                _exec_headline = "The visible listings are the comparison set for this brand."
         elif market_mode == "dtc" and str(dataset.deck_payload.get("amazon_presence") or "") == "present":
             _exec_headline = f"{html.escape(target_brand_display)} already sells on Amazon."
         elif market_mode == "dtc":
@@ -2143,6 +2251,13 @@ class DeckGenerationService:
                 f'<div class="placeholder" data-label="{html.escape(_target_thumb_label)}">'
                 f'{html.escape(_target_thumb_label)}</div>'
             )
+        _shown_product_title = usable_product_title(
+            str(target.get("title") or ""),
+            brand=str(target.get("brand_name") or ""),
+        ) or ("the launch product" if launch_mode else "the prospect listing")
+        _product_title_attr = ""
+        if _shown_product_title not in {"the launch product", "the prospect listing"}:
+            _product_title_attr = f' data-product-title="{html.escape(_shown_product_title, quote=True)}"'
         _target_meta_bits = []
         if target.get("asin"):
             _target_meta_bits.append(html.escape(str(target.get("asin"))))
@@ -2155,12 +2270,12 @@ class DeckGenerationService:
             _target_meta_bits.append(html.escape(str(target.get("reviews"))))
         _exec_product_html = (
             f'<div class="exec-product">'
-            f'<div class="pic">'
+            f'<div class="pic"{listing_image_marker(_target_image_url)}>'
             f'<span class="label-tag">Target</span>'
             f'{_target_pic_inner}'
             f'</div>'
             f'<div>'
-            f'<div class="name">{html.escape(_trim_text(_clean_listing_title(str(target.get("title", "") or ("the launch product" if launch_mode else "the prospect listing"))), 60))}</div>'
+            f'<div class="name"{_product_title_attr}>{html.escape(_trim_text(_shown_product_title, 60))}</div>'
             f'<div class="meta">{" · ".join(_target_meta_bits) or "&nbsp;"}</div>'
             f'</div>'
             f'</div>'
@@ -2186,7 +2301,7 @@ class DeckGenerationService:
       <div class="takeaway" style="margin-top:20px">
         <p class="lab">What this means</p>
         <p class="h">Search coverage creates the next testable opportunity.</p>
-        <p>{html.escape((seo_recommendations[0] if seo_recommendations else "Prioritize verified, high-intent terms in the title and bullets, then measure rank and conversion changes.")[:280])}</p>
+        <p>The title and bullets should use the highest-intent terms from this table.</p>
       </div>"""
         else:
             _search_evidence_html = (
@@ -2242,15 +2357,29 @@ class DeckGenerationService:
 
         # Findings strip (3 cards). Take 1 strength + 1 gap and pair with
         # either the growth opportunity or a third gap as fallback.
-        def _finding_card(num: str, lab: str, head: str, body: str) -> str:
+        def _finding_card(num: str, lab: str, head: str, body: str, *, listing: bool = False) -> str:
+            marker = ' data-finding="listing"' if listing else ""
             return (
-                f'<article class="finding">'
+                f'<article class="finding"{marker}>'
                 f'<div class="ic">{num}</div>'
                 f'<p class="lab">{html.escape(lab)}</p>'
                 f'<h3 class="h">{html.escape(head)}</h3>'
                 f'<p class="body">{html.escape(body)}</p>'
                 f'</article>'
             )
+
+        def _split_text(text: str, limit: int = 64) -> tuple[str, str]:
+            cleaned = re.sub(r"\s+", " ", text).strip()
+            if len(cleaned) <= limit:
+                return cleaned, ""
+            window = cleaned[:limit]
+            sentence_at = max(window.rfind(". "), window.rfind("? "), window.rfind("! "))
+            if sentence_at >= 20:
+                return window[: sentence_at + 1].strip(), cleaned[sentence_at + 2 :].strip()
+            space = window.rfind(" ")
+            if space >= 12:
+                return window[:space].strip(), cleaned[space + 1 :].strip()
+            return window.strip(), cleaned[limit:].strip()
 
         def _first_text(items: list, default: str) -> tuple[str, str]:
             """Extract (heading, body) from a strength/gap item which may be a
@@ -2268,7 +2397,7 @@ class DeckGenerationService:
                 if sep in text:
                     h, b = text.split(sep, 1)
                     return h.strip(), b.strip()
-            return text[:64].strip(), text[64:].strip()
+            return _split_text(text)
 
         _strength_h, _strength_b = _first_text(target_strengths, "Strong fundamentals")
         _gap_h, _gap_b = _first_text(target_gaps, "Coverage gaps")
@@ -2291,27 +2420,78 @@ class DeckGenerationService:
         else:
             _h2, _b2 = _first_text(
                 target_gaps[1:] if len(target_gaps) > 1 else [],
-                "Market entry is the unlock" if launch_mode else "Listing optimization is the unlock",
+                "The next listing gap",
             )
             _findings_html_parts.append(
                 _finding_card(
                     "③",
                     "The opportunity",
                     _h2,
-                    _b2 or (
-                        "Build the launch page and search story before demand is turned on."
-                        if launch_mode
-                        else "Tighten the PDP and SEO foundations before scaling demand."
-                    ),
+                    _b2 or "The next gap is on this listing, before more traffic is added.",
                 )
             )
-        _findings_html = "".join(_findings_html_parts)
+        if _amazon_presence == "present":
+            from sales_support_agent.services.deck.existing_seller import listing_findings
 
-        # Left rail — section list w/ optional dots for growth plan / offers.
-        # PR33: optional sections that aren't included render as `.is-disabled`
-        # rail items (30% opacity, click is a no-op) per the design handoff,
-        # rather than disappearing entirely. Keeps the wayfinding stable so
-        # AEs always see the same 11-item rail across decks.
+            def _target_listing_facts(card: dict) -> dict:
+                def _as_float(value: object) -> float | None:
+                    match = re.search(r"\d+(?:\.\d+)?", str(value or ""))
+                    return float(match.group(0)) if match else None
+
+                def _as_int(value: object) -> int | None:
+                    match = re.search(r"\d[\d,]*", str(value or ""))
+                    return int(match.group(0).replace(",", "")) if match else None
+
+                return {
+                    "asin": str(card.get("asin") or "").strip(),
+                    "title": str(card.get("title") or "").strip(),
+                    "rating": _as_float(card.get("rating")),
+                    "review_count": _as_int(card.get("review_count") or card.get("reviews") or card.get("review_count_label")),
+                    "price": str(card.get("price") or card.get("price_label") or "").strip(),
+                    "image_count": card.get("image_count") if isinstance(card.get("image_count"), int) else None,
+                    "image_url": str(card.get("image_url") or "").strip(),
+                }
+
+            _finding_rows = list(_amazon_listings)
+            if len(listing_findings(_finding_rows)) < 3:
+                _finding_rows = [_target_listing_facts(target), *_finding_rows]
+            _listing_cards = listing_findings(_finding_rows)
+            _marks = ("①", "②", "③")
+            _findings_html = "".join(
+                _finding_card(mark, card["label"], card["head"], card["body"], listing=True)
+                for mark, card in zip(_marks, _listing_cards)
+            )
+        else:
+            _findings_html = "".join(_findings_html_parts)
+
+        # Rail lists only sections this deck actually renders, numbered in order.
+        _show_ads = not (_existing_seller and not _has_keyword_data)
+        _section_plan: list[tuple[str, str]] = [
+            ("sec-01", "Market" if market_ready else "Brand"),
+            ("sec-02", "Live ASINs" if _existing_seller else ("Market entry" if launch_mode else "Target listing")),
+        ]
+        if market_ready:
+            _section_plan.append(("sec-03", "Competitors"))
+        if _show_ads:
+            _section_plan.append((
+                "sec-04",
+                "Catalog ads" if _existing_seller else ("Channel plan" if _dtc_channel_plan else "Search behavior"),
+            ))
+        if _has_growth:
+            _section_plan.append(("sec-05", "Growth plan"))
+        _section_plan.append((
+            "sec-06",
+            "Listing images" if _existing_seller else ("Launch page" if launch_mode else "Conversion & PDP"),
+        ))
+        _section_plan.extend((
+            ("sec-07", "Service offerings"),
+            ("sec-08", "How it works"),
+            ("sec-09", "Case studies"),
+        ))
+        if include_recommended_plan:
+            _section_plan.append(("sec-10", "Offer & pricing"))
+        _sec_num = {anchor: f"{index:02d}" for index, (anchor, _label) in enumerate(_section_plan, start=1)}
+        _rail_total = 1 + len(_section_plan)
         def _rail_item(
             href: str,
             num: str,
@@ -2339,27 +2519,9 @@ class DeckGenerationService:
                 + '</a></li>'
             )
 
-        _rail_items_html = (
-            _rail_item("summary", "★", "Executive summary", summary_class="is-summary", active=True)
-            + _rail_item("sec-01", "01", "Market" if market_ready else "Brand")
-            + _rail_item("sec-02", "02", "Live ASINs" if _existing_seller else ("Market entry" if launch_mode else "Target listing"))
-            + _rail_item("sec-03", "03", "Competitors", disabled=not market_ready)
-            + _rail_item(
-                "sec-04",
-                "04",
-                "Catalog ads" if _existing_seller else ("Channel plan" if _dtc_channel_plan else "Search behavior"),
-            )
-            + _rail_item("sec-05", "05", "Growth plan", optional=True, disabled=not _has_growth)
-            + _rail_item(
-                "sec-06",
-                "06",
-                "Listing images" if _existing_seller else ("Launch page" if launch_mode else "Conversion & PDP"),
-            )
-            + _rail_item("sec-07", "07", "Service offerings")
-            + _rail_item("sec-08", "08", "How it works")
-            + _rail_item("sec-09", "09", "Case studies")
-            + _rail_item("sec-10", "10", "Offer & pricing", optional=True, disabled=not include_recommended_plan)
-        )
+        _rail_items_html = _rail_item("summary", "★", "Executive summary", summary_class="is-summary", active=True)
+        for _anchor, _label in _section_plan:
+            _rail_items_html += _rail_item(_anchor, _sec_num[_anchor], _label, optional=_anchor == "sec-10")
 
         def _section_divider(anchor: str, num: str, eyebrow: str, head: str, thesis: str, bullets: list[str]) -> str:
             return (
@@ -2384,7 +2546,7 @@ class DeckGenerationService:
         if market_ready:
             _listed = len(getattr(xray_report, "products", []) or [])
             _div_market = _section_divider(
-                "sec-01", "01", "Section · The market",
+                "sec-01", _sec_num["sec-01"], "Section · The market",
                 f"{category_label} at a glance" if category_label else "The category at a glance",
                 _market_thesis,
                 [
@@ -2395,30 +2557,30 @@ class DeckGenerationService:
             )
         else:
             _div_market = _section_divider(
-                "sec-01", "01", "Section · The brand",
+                "sec-01", _sec_num["sec-01"], "Section · The brand",
                 f"What {target_brand_display} publishes on its site",
-                "Store copy only. Category revenue, units, and competitor counts stay out until an export supplies them.",
-                ["Store description", "Price when the page states one", "No category totals"],
+                "What the brand publishes on its own site.",
+                ["Store description", "Price when the page states one", "Live listings"],
             )
         if _existing_seller:
             _div_target = _section_divider(
-                "sec-02", "02",
+                "sec-02", _sec_num["sec-02"],
                 "Section · Live catalog",
                 f"Which ASINs {target_brand_display} should focus on",
-                "Rating and review position for the listings Amazon returned. Category revenue stays out until a market export is attached.",
+                "Rating and review position for the listings Amazon returned.",
                 ["Focus ASIN", "Rating and reviews", "Matched listings"],
             )
         elif market_mode == "dtc":
             _div_target = _section_divider(
-                "sec-02", "02",
+                "sec-02", _sec_num["sec-02"],
                 "Section · Market entry",
                 f"Where {target_brand_display} can enter",
-                "What the store already shows, and what the Amazon launch page still has to include. No competitor benchmark is attached.",
+                "What the store already shows, and what the Amazon launch page still has to include.",
                 ["Store positioning", "What is already clear", "What the launch page needs"],
             )
         else:
             _div_target = _section_divider(
-                "sec-02", "02",
+                "sec-02", _sec_num["sec-02"],
                 "Section · Market entry" if launch_mode else "Section · Target listing",
                 f"Where {target_brand_display} can enter" if launch_mode else f"Where {target_brand_display} stands today",
                 (
@@ -2429,57 +2591,59 @@ class DeckGenerationService:
                 ["Comparison panel", "What's working", "What's missing"],
             )
         _div_competitors = _section_divider(
-            "sec-03", "03", "Section · Competitive landscape",
+            "sec-03", _sec_num.get("sec-03", "03"), "Section · Competitive landscape",
             "Who owns the page-one real estate",
             "The top brands competing for the same buyer, by revenue, share, BSR, and review density.",
             ["Top 10 ranked", "Share of category", "Where you fit"],
         ) if market_ready else ""
-        if _existing_seller:
+        if _existing_seller and not _show_ads:
+            _div_search = ""
+        elif _existing_seller:
             _div_search = _section_divider(
-                "sec-04", "04", "Section · Catalog ads",
+                "sec-04", _sec_num["sec-04"], "Section · Catalog ads",
                 f"How ads work on {target_brand_display}'s live listings",
                 "Sponsored ads sit on the current catalog. Anata's software tracks conversion once the account is connected.",
                 ["Focus ASIN", "Search terms", "Conversion tracking"],
             )
         elif _dtc_channel_plan:
             _div_search = _section_divider(
-                "sec-04", "04", "Section · Channel plan",
+                "sec-04", _sec_num["sec-04"], "Section · Channel plan",
                 f"How {target_brand_display} would enter Amazon",
-                "Products, positioning, and the channel plan from the store. The software and Agency team launch and run ads. Competitor metrics stay out.",
+                "Products, positioning, and the channel plan from the store. The software and Agency team launch and run ads.",
                 ["Store positioning", "Channel plan", "Agency execution"],
             )
         else:
             _div_search = _section_divider(
-                "sec-04", "04", "Section · Search behavior",
+                "sec-04", _sec_num["sec-04"], "Section · Search behavior",
                 "How buyers find products like yours",
                 "Keyword volume, ranking position, and the search-intent terms your title is missing.",
                 ["Keyword opportunities", "Title and bullet coverage", "Support-term demand"],
             )
         _div_growth = _section_divider(
-            "sec-05", "05", "Section · Growth plan · Optional",
+            "sec-05", _sec_num.get("sec-05", "05"), "Section · Growth plan · Optional",
             "24-month growth plan",
             "The actions activated in each phase and the monthly traffic each channel must contribute toward the competitor benchmark. These figures are directional estimates.",
             ["4-phase roadmap", "Traffic by channel", "Competitor benchmark"],
         ) if _has_growth else ""
         if _existing_seller:
             _div_conversion = _section_divider(
-                "sec-06", "06",
+                "sec-06", _sec_num["sec-06"],
                 "Section · Listing and images",
                 "Listing and image improvements on the live ASINs",
-                "Image and listing work is tied to the ASINs above. It is not a page that still has to be created.",
+                "Image and listing work is tied to the ASINs above.",
                 ["Image stack", "Live listing", "Proof frames"],
             )
         elif market_mode == "dtc":
             _div_conversion = _section_divider(
-                "sec-06", "06",
+                "sec-06", _sec_num["sec-06"],
                 "Section · Launch page",
                 "What to build before launch",
-                "The Amazon listing, the image stack, and the measurement setup. No category benchmark is attached.",
+                "The Amazon listing, the image stack, and the measurement setup.",
                 ["Launch page", "Listing recommendations", "Creative recommendations"],
             )
         else:
             _div_conversion = _section_divider(
-                "sec-06", "06",
+                "sec-06", _sec_num["sec-06"],
                 "Section · Launch page" if launch_mode else "Section · Conversion & PDP",
                 "What to build before launch" if launch_mode else "Where the listing needs to improve",
                 (
@@ -2490,33 +2654,33 @@ class DeckGenerationService:
                 ["Visual benchmark", "CRO recs", "Creative recs"],
             )
         _div_offerings = _section_divider(
-            "sec-07", "07", "Section · Service offerings",
+            "sec-07", _sec_num["sec-07"], "Section · Service offerings",
             "Integrated support model — what we do",
-            "Five channels, one contract. Each tab shows the operating commitments we make per channel.",
+            "Amazon, TikTok Shop, Shopify, fulfillment, and shipping.",
             ["Amazon", "TikTok · Shopify", "3PL · Shipping OS"],
         )
         _div_method = _section_divider(
-            "sec-08", "08", "Section · How it works",
+            "sec-08", _sec_num["sec-08"], "Section · How it works",
             "One operating loop: Sync, Analyze, Decide, Act, Confirm",
             "How Anata Intelligence turns marketplace data into actions every day, with human approval on higher-risk changes.",
             ["5-step loop", "Daily work", "Approval guardrails"],
         )
         _div_proof = _section_divider(
-            "sec-09", "09", "Section · Case studies",
+            "sec-09", _sec_num["sec-09"], "Section · Case studies",
             "Brands that run on Anata",
-            "Published client results, plus the case study picked for this brand.",
+            "Published client results.",
             ["Client results", "Published sources"],
         )
         if include_recommended_plan and _include_trial:
             _div_offers = _section_divider(
-                "sec-10", "10", "Section · Offer & pricing · Optional",
-                "Start with the platform. Add people when you want them.",
+                "sec-10", _sec_num["sec-10"], "Section · Offer & pricing · Optional",
+                "Platform first. Operators are optional.",
                 "A free 14-day trial, then plans from $99/mo. Add Anata's operators for done-for-you execution.",
                 ["Free 14-day trial", "Operator add-ons", "Next steps"],
             )
         elif include_recommended_plan:
             _div_offers = _section_divider(
-                "sec-10", "10", "Section · Offer & pricing · Optional",
+                "sec-10", _sec_num["sec-10"], "Section · Offer & pricing · Optional",
                 "Selected engagement",
                 "The commercial terms below are the offer selected for this brand.",
                 ["Selected offer", "Next steps"],
@@ -2557,6 +2721,17 @@ class DeckGenerationService:
             f'<meta name="anata-scraped-support" content="{" ".join(_support_tokens)}">'
             f'<meta name="anata-category-family" content="{html.escape(category_family(str(target.get("store_category") or "")), quote=True)}">'
         )
+        _listing_titles = []
+        for _listing in _amazon_listings:
+            _raw_title = str(_listing.get("title") or "").strip()
+            if _raw_title and _raw_title not in _listing_titles:
+                _listing_titles.append(_raw_title)
+        if _listing_titles:
+            _support_meta += (
+                '<meta name="anata-listing-titles" content="'
+                + " || ".join(html.escape(item, quote=True) for item in _listing_titles)
+                + '">'
+            )
         _coverage_cards = ""
         if search_title_html:
             _coverage_cards += f'<div class="card">{search_title_html}</div>'
@@ -2564,16 +2739,18 @@ class DeckGenerationService:
             _coverage_cards += f'<div class="card">{search_copy_html}</div>'
         from sales_support_agent.services.deck.existing_seller import ads_html, catalog_html, creative_html
 
-        if _existing_seller:
+        if _existing_seller and _show_ads:
             _search_slide = (
-                '<section class="slide" data-screen-label="04 Catalog ads">'
+                f'<section class="slide" data-screen-label="{_sec_num["sec-04"]} Catalog ads">'
                 '<header class="slide-head"><div class="heading-stack">'
                 '<p class="eyebrow">Catalog ads</p>'
                 '<h2 class="slide-title">Ads structure for the live catalog</h2></div>'
-                '<p class="caption">Built from the matched ASINs. No category benchmark is attached.</p></header>'
+                '<p class="caption">Built from the matched ASINs.</p></header>'
                 f'{ads_html(_amazon_listings)}'
                 '</section>'
             )
+        elif _existing_seller:
+            _search_slide = ""
         elif _dtc_channel_plan:
             _search_slide = render_dtc_channel_plan(
                 target_brand_display,
@@ -2611,7 +2788,7 @@ class DeckGenerationService:
                     '</div>'
                 )
             _search_slide = f"""
-    <section class="slide" data-screen-label="04 Search behavior">
+    <section class="slide" data-screen-label="{_sec_num.get('sec-04', '04')} Search behavior">
       <header class="slide-head">
         <div class="heading-stack">
           <p class="eyebrow">Keyword and customer search objective</p>
@@ -2625,7 +2802,7 @@ class DeckGenerationService:
     </section>"""
         _market_heading = category_label or "the supplied export"
         _market_summary_html = f"""
-    <section class="slide" data-screen-label="01 Market summary">
+    <section class="slide" data-screen-label="{_sec_num['sec-01']} Market summary">
       <header class="slide-head">
         <div class="heading-stack">
           <p class="eyebrow">Market summary</p>
@@ -2676,7 +2853,7 @@ class DeckGenerationService:
         _competitor_block = ""
         if market_ready:
             _competitor_block = _div_competitors + f"""
-    <section class="slide" data-screen-label="03 Competitors">
+    <section class="slide" data-screen-label="{_sec_num.get('sec-03', '03')} Competitors">
       <header class="slide-head">
         <div class="heading-stack">
           <p class="eyebrow">Competitor landscape</p>
@@ -2718,7 +2895,7 @@ class DeckGenerationService:
     <ul class="rail-list">{_rail_items_html}</ul>
 
     <div class="rail-progress" aria-hidden="true"><span id="rail-progress-bar"></span></div>
-    <div class="rail-progress-label"><span id="rail-progress-text">Section ★ of {7 + (1 if _has_growth else 0) + (1 if include_recommended_plan else 0)}</span><span id="rail-pct">12%</span></div>
+    <div class="rail-progress-label"><span id="rail-progress-text">Section 1 of {_rail_total}</span><span id="rail-pct">12%</span></div>
 
     <div class="rail-foot">
       <a class="rail-util" id="rail-open-story" href="#" onclick="event.preventDefault();window.open(location.pathname.replace(/\\/$/, '') + '/story', '_blank');return false;">Open one-pager <span class="arrow">↗</span></a>
@@ -2768,7 +2945,7 @@ class DeckGenerationService:
 
     <!-- ===== 02 TARGET LISTING ===== -->
     {_div_target}
-    <section class="slide" data-screen-label="{'02 Live ASINs' if _existing_seller else ('02 Market entry' if launch_mode else '02 Target listing')}">
+    <section class="slide" data-screen-label="{_sec_num['sec-02']} {'Live ASINs' if _existing_seller else ('Market entry' if launch_mode else 'Target listing')}">
       <header class="slide-head">
         <div class="heading-stack">
           <p class="eyebrow">{'Live catalog' if _existing_seller else ('From the site' if not market_ready else ('Market entry benchmark' if launch_mode else 'Target listing opportunities'))}</p>
@@ -2799,13 +2976,13 @@ class DeckGenerationService:
 
     <!-- ===== 06 CONVERSION ===== -->
     {_div_conversion}
-    <section class="slide slide-conversion" data-screen-label="{'06 Listing images' if _existing_seller else ('06 Launch page' if launch_mode else '06 Conversion and PDP')}">
+    <section class="slide slide-conversion" data-screen-label="{_sec_num['sec-06']} {'Listing images' if _existing_seller else ('Launch page' if launch_mode else 'Conversion and PDP')}">
       <header class="slide-head">
         <div class="heading-stack">
           <p class="eyebrow">{'Listing and images' if _existing_seller else ('Launch page' if launch_mode else 'Conversion &amp; PDP')}</p>
           <h2 class="slide-title">{'Listing and image improvements' if _existing_seller else ('What to build before launch' if launch_mode else 'Where the listing needs to improve')}</h2>
         </div>
-        <p class="caption">{html.escape('' if _existing_seller else (dataset.text_fields.get("cro_summary") or ""))}</p>
+        <p class="caption"></p>
       </header>
 
       {creative_html(_amazon_listings) if _existing_seller else ''}
@@ -2820,9 +2997,9 @@ class DeckGenerationService:
           {render_visual_proof_panel(
               target=target,
               best_seller=best_seller,
-              cro_recommendations=cro_recommendations,
-              creative_recommendations=creative_recommendations,
-              missing_image_asset=no_product_image,
+              cro_recommendations=[],
+              creative_recommendations=[],
+              missing_image_asset="",
               launch_mode=launch_mode,
           )}
         </div>

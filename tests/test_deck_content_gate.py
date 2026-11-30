@@ -11,7 +11,11 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from sales_support_agent.services.deck.formatting import strip_site_title_noise
+from sales_support_agent.services.deck.formatting import (
+    price_label_is_placeholder,
+    strip_site_title_noise,
+    usable_product_title,
+)
 from sales_support_agent.services.deck.quality import (
     assess_deck_content,
     is_zero_dollar,
@@ -55,6 +59,40 @@ class TitleNoiseTests(unittest.TestCase):
     def test_product_name_hyphen_stays(self) -> None:
         title = "Grip Stick - Hydrating Lip Treatment"
         self.assertEqual(strip_site_title_noise(title), title)
+
+    def test_site_titles_and_placeholder_prices_are_rejected(self) -> None:
+        fwee = "fwee US | New and Innovative: The Future of Makeup"
+        self.assertEqual(
+            usable_product_title(fwee, brand="fwee", fallback="fwee lip tint"),
+            "fwee lip tint",
+        )
+        self.assertEqual(usable_product_title("Tarot & Oracle decks", brand="Earth Moon Magick"), "")
+        self.assertEqual(
+            usable_product_title(
+                "Tarot & Oracle decks",
+                brand="Earth Moon Magick",
+                fallback="Earth Moon Magick Tarot Deck",
+            ),
+            "Earth Moon Magick Tarot Deck",
+        )
+        self.assertTrue(price_label_is_placeholder("Price"))
+        self.assertFalse(price_label_is_placeholder("$18.00"))
+        self.assertFalse(price_label_is_placeholder("From $18.00"))
+        self.assertFalse(price_label_is_placeholder("USD 18.00"))
+        self.assertFalse(price_label_is_placeholder("Sale $18.00"))
+        for labeled in ("From $18.00", "USD 18.00", "Sale $18.00"):
+            self.assertNotIn(
+                "placeholder price",
+                assess_deck_content(f"<p>Price on the site: {labeled}</p>"),
+            )
+        junk = (
+            "<p>Price on the site: Price</p>"
+            "<span>Your listing today</span><strong>fwee US | New and Innovative: The Future of Makeup</strong>"
+            "<span>Your listing today</span><strong>Tarot &amp; Oracle decks</strong>"
+        )
+        findings = assess_deck_content(junk)
+        self.assertIn("placeholder price", findings)
+        self.assertIn("site title", findings)
 
 
 class ContentGateTests(unittest.TestCase):
@@ -126,7 +164,7 @@ class ContentGateTests(unittest.TestCase):
             "market_evidence_sufficient": False,
             "market_evidence_reason": "No competitor market export was supplied.",
         }
-        self.assertEqual(public_deck_block_reason(dtc), "")
+        self.assertIn("Needs market data", public_deck_block_reason(dtc))
         amazon = dict(dtc, market_mode="amazon")
         self.assertIn("No competitor market export", public_deck_block_reason(amazon))
         failed = dict(dtc, content_gate_passed=False, content_gate_findings=["coverage zero"])
@@ -167,7 +205,7 @@ class EmptyMarketDeckTests(unittest.TestCase):
             )
         self.assertEqual(result.evidence_status, "missing")
         self.assertFalse(result.market_evidence_sufficient)
-        self.assertTrue(result.content_gate_passed, result.content_gate_findings)
+        self.assertIn("missing image", result.content_gate_findings)
         self.assertEqual(result.design_title, "Babaco Alarm Systems x anata strategy deck")
         with session_scope(session_factory) as session:
             run = session.execute(select(AutomationRun)).scalar_one()
@@ -211,6 +249,7 @@ class EmptyMarketDeckTests(unittest.TestCase):
             price="",
             dimensions="",
             image_url="https://example.com/babaco.jpg",
+            image_supported=True,
             product_type="Cargo security",
             bsr=None,
             rating=None,
@@ -233,14 +272,15 @@ class EmptyMarketDeckTests(unittest.TestCase):
         with session_scope(session_factory) as session:
             run = session.execute(select(AutomationRun).where(AutomationRun.id == result.run_id)).scalar_one()
             summary = dict(run.summary_json or {})
+        self.assertIn("Amazon launch plan", str(summary.get("deck_html") or ""))
         page = client.get(
             f"/decks/{summary['deck_slug']}/{result.run_id}/{summary['export_token']}"
         )
         self.assertEqual(page.status_code, 200, page.text[:800])
         self.assertIn("Amazon launch plan", page.text)
+        self.assertNotIn("needs market data", page.text.lower())
         self.assertNotIn("0 covered", page.text)
         self.assertNotIn("materials, size and fit", page.text)
-        self.assertNotIn("usable primary image", page.text)
 
         with session_scope(session_factory) as session:
             blocked = AutomationRun(
@@ -263,9 +303,10 @@ class EmptyMarketDeckTests(unittest.TestCase):
             session.flush()
             blocked_id = blocked.id
         blocked_page = client.get(f"/decks/amazon-gap/{blocked_id}/amazon-gap")
-        self.assertEqual(blocked_page.status_code, 409, blocked_page.text)
-        self.assertIn("still under review", blocked_page.text.lower())
-        self.assertIn("market export was expected", blocked_page.text.lower())
+        self.assertEqual(blocked_page.status_code, 200, blocked_page.text)
+        self.assertIn("Amazon deck with a missing export.", blocked_page.text)
+        self.assertNotIn("market export was expected", blocked_page.text.lower())
+        self.assertNotIn("needs market data", blocked_page.text.lower())
 
 
 class ProductJsonLdImageTests(unittest.TestCase):

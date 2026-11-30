@@ -1222,11 +1222,16 @@ def _handle_claimed(engine, email: dict, *, client: Instantly, campaign_id: str,
                         )
                     ),
                 )
+                market_hold = "needs market data" in block_reason.lower()
+                hold_detail = block_reason
+                if market_hold and "needs_market_data" not in hold_detail:
+                    hold_detail = f"needs_market_data. {block_reason}"
                 _record_deck_send(
                     engine, lead=lead, campaign_id=campaign_id, thread_id=str(email.get("thread_id") or ""),
                     source_email_id=str(email.get("id") or ""), reply_id="",
-                    cc_address=cc_address, deck_url=url, status="held",
-                    sent_at=now, detail=block_reason[:500],
+                    cc_address=cc_address, deck_url=url,
+                    status="held_for_review" if market_hold else "held",
+                    sent_at=now, detail=hold_detail[:500],
                 )
             else:
                 deck_url = url

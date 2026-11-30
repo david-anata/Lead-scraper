@@ -400,10 +400,19 @@ def _format_display_date(value: date | datetime | str | None) -> str:
     except ValueError:
         return raw
 def _trim_text(value: str, limit: int) -> str:
+    """Shorten at a sentence or word boundary. Never cut a word in half."""
+
     cleaned = re.sub(r"\s+", " ", str(value or "")).strip()
     if len(cleaned) <= limit:
         return cleaned
-    return cleaned[: max(limit - 1, 1)].rstrip() + "…"
+    window = cleaned[:limit]
+    sentence_at = max(window.rfind(". "), window.rfind("? "), window.rfind("! "))
+    if sentence_at >= max(12, limit // 3):
+        return window[: sentence_at + 1].strip()
+    space = window.rfind(" ")
+    if space >= 8:
+        return window[:space].rstrip(" ,;:-") + "…"
+    return window.rstrip() + "…"
 _SITE_TITLE_NOISE = frozenset({
     "home",
     "home page",
@@ -531,6 +540,168 @@ def clean_strategy_brand(brand: str) -> str:
             tokens.pop()
             changed = True
     return " ".join(tokens).strip()
+
+
+_SLOGAN_TITLE_RE = re.compile(
+    r"\b(?:future of|new and innovative|welcome to|official (?:site|store|shop)|home page|shop all)\b",
+    re.IGNORECASE,
+)
+_CATEGORY_TITLE_WORDS = frozenset({
+    "tarot", "oracle", "deck", "decks", "shop", "store", "product", "products",
+    "collection", "collections", "catalog", "makeup", "beauty", "skincare",
+    "the", "and", "of", "for", "a", "an", "all", "new",
+})
+_PLACEHOLDER_PRICE_WORDS = frozenset({
+    "price", "sale", "from", "usd", "dollar", "dollars", "see", "now", "shop",
+})
+
+
+def _title_tokens(value: str) -> list[str]:
+    return re.findall(r"[a-z0-9]+", str(value or "").lower())
+
+
+def _is_brand_plus_region(title: str, brand: str) -> bool:
+    tokens = str(title or "").split()
+    brand_tokens = [token for token in str(brand or "").split() if token]
+    if not tokens or not brand_tokens or len(tokens) <= len(brand_tokens):
+        return False
+    if [token.lower() for token in tokens[: len(brand_tokens)]] != [token.lower() for token in brand_tokens]:
+        return False
+    return all(token.lower() in _REGION_SUFFIXES for token in tokens[len(brand_tokens) :])
+
+
+def looks_like_site_title(title: str, brand: str = "") -> bool:
+    """True when a scraped string is a page title or a catalog heading, not a product.
+
+    "fwee US | New and Innovative: The Future of Makeup" and "Tarot & Oracle decks"
+    are storefront titles. "Grip Stick - Hydrating Lip Treatment" is a product.
+    """
+
+    raw = _clean_listing_title(title)
+    if not raw:
+        return False
+    if _is_brand_plus_region(raw, brand):
+        return True
+    words = _title_tokens(raw)
+    if words and all(word in _CATEGORY_TITLE_WORDS for word in words):
+        return True
+    if _SLOGAN_TITLE_RE.search(raw) or "|" in raw or "·" in raw:
+        cleaned = strip_site_title_noise(raw, brand=brand)
+        if (
+            not cleaned
+            or cleaned.lower() == str(brand or "").strip().lower()
+            or _is_brand_plus_region(cleaned, brand)
+            or _SLOGAN_TITLE_RE.search(cleaned)
+            or (words and all(word in _CATEGORY_TITLE_WORDS for word in _title_tokens(cleaned)))
+        ):
+            return True
+        if cleaned == raw and _SLOGAN_TITLE_RE.search(raw):
+            return True
+    return False
+
+
+_PACK_TEXT_RE = re.compile(
+    r"(?:,?\s*)?(?:"
+    r"\bpack of\s+\d+\b"
+    r"|\bset of\s+\d+\b"
+    r"|\b\d+\s*[- ]?(?:packs?|counts?|ct|pk|pcs|pieces)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def strip_pack_text(title: str) -> str:
+    """Drop a size or pack count pasted onto a product title."""
+
+    cleaned = _PACK_TEXT_RE.sub(" ", str(title or ""))
+    return re.sub(r"\s{2,}", " ", cleaned).strip(" -|,/")
+
+
+_EMPTY_PAREN_RE = re.compile(r"\(\s*[,;/|]*\s*\)")
+_SIZE_TAIL_RE = re.compile(
+    r",?\s*\d+(?:\.\d+)?\s*(?:fl\.?\s*)?(?:ounces?|oz)\b",
+    re.IGNORECASE,
+)
+_LONG_TITLE = 100
+
+
+def _tidy_title_residue(title: str) -> str:
+    """Remove empty parentheses and size tails left after pack text is stripped."""
+
+    cleaned = strip_pack_text(title)
+    cleaned = _SIZE_TAIL_RE.sub(" ", cleaned)
+    cleaned = re.sub(r"\(\s*,\s*", "(", cleaned)
+    cleaned = _EMPTY_PAREN_RE.sub(" ", cleaned)
+    cleaned = re.sub(r"\(\s*\)", " ", cleaned)
+    cleaned = re.sub(r"\s{2,}", " ", cleaned)
+    cleaned = re.sub(r"\s+,", ",", cleaned)
+    cleaned = re.sub(r"\(\s+", "(", cleaned)
+    return cleaned.strip(" -|,/")
+
+
+def _title_segments(title: str) -> list[str]:
+    parts = [part.strip(" -|") for part in _SITE_TITLE_SPLIT_RE.split(title) if part.strip(" -|")]
+    return parts or [title.strip()]
+
+
+def _is_brand_only(title: str, brand: str) -> bool:
+    cleaned = _tidy_title_residue(title)
+    brand_clean = _clean_listing_title(brand)
+    if not cleaned or not brand_clean:
+        return False
+    return cleaned.casefold() == brand_clean.casefold()
+
+
+def usable_product_title(title: str, brand: str = "", fallback: str = "") -> str:
+    """A product name safe to show as the listing.
+
+    The product words at the front are kept. A brand-only fragment is not
+    shown. A long title keeps its first meaningful segment, and empty or
+    comma-only parentheses are removed. A site title becomes the fallback,
+    or nothing.
+    """
+
+    def _choose(value: str) -> str:
+        raw = _clean_listing_title(value)
+        if not raw or looks_like_site_title(raw, brand):
+            return ""
+        segments = _title_segments(raw)
+        long_title = len(raw) > _LONG_TITLE or any(len(part.split()) >= 8 for part in segments[1:])
+        if long_title and len(segments) > 1:
+            chosen = ""
+            for part in segments:
+                tidied = _tidy_title_residue(part)
+                if tidied and not _is_brand_only(tidied, brand):
+                    chosen = tidied
+                    break
+            return chosen
+        tidied = _tidy_title_residue(raw)
+        if long_title and "," in tidied:
+            head = _tidy_title_residue(tidied.split(",", 1)[0])
+            if len(head.split()) >= 3 and not _is_brand_only(head, brand):
+                return head
+        if not tidied or _is_brand_only(tidied, brand):
+            return ""
+        return tidied
+
+    chosen = _choose(title)
+    if chosen:
+        return chosen
+    return _choose(fallback)
+
+
+def price_label_is_placeholder(value: str) -> bool:
+    """True when a scrape stored a label such as 'Price' instead of an amount."""
+
+    text = re.sub(r"\s+", " ", str(value or "")).strip()
+    if not text:
+        return True
+    if re.search(r"\d", text):
+        return False
+    words = _title_tokens(text)
+    if not words:
+        return True
+    return all(word in _PLACEHOLDER_PRICE_WORDS for word in words)
 
 
 def usable_short_name(brand: str, short_name: str) -> str:
