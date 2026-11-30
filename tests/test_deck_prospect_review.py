@@ -12,7 +12,13 @@ import unittest
 from sales_support_agent.services.deck.agency_sections import relevant_case_study, render_case_studies_section
 from sales_support_agent.services.deck.amazon_presence import _enrich_listing, _listing_from_search
 from sales_support_agent.services.deck.existing_seller import catalog_html, listing_findings, strength_line, summary_text
-from sales_support_agent.services.deck.formatting import DEFAULT_CASE_STUDY_URL, _trim_text, strip_pack_text, usable_product_title
+from sales_support_agent.services.deck.formatting import (
+    DEFAULT_CASE_STUDY_URL,
+    _trim_text,
+    price_label_is_placeholder,
+    strip_pack_text,
+    usable_product_title,
+)
 from sales_support_agent.services.deck.quality import assess_deck_content, duplicated_copy, market_data_missing, public_deck_block_reason
 from sales_support_agent.services.deck.rendering import _render_gallery_card, render_visual_proof_panel
 
@@ -432,18 +438,119 @@ class GeneralizedCheckTests(unittest.TestCase):
         self.assertLess(len(fwee_title), 80)
         self.assertIn("Blurry Pudding Pot", fwee_title)
         self.assertNotIn("Buildable velvet", fwee_title)
-        wrong_segment = (
-            f'<meta name="anata-listing-titles" content="{elemental}">'
-            '<strong data-product-title="Recycled Paper Cards with Guide Book">'
-            "Recycled Paper Cards with Guide Book</strong>"
-        )
-        self.assertIn("unmatched product title", assess_deck_content(wrong_segment))
         kept_front = (
             f'<meta name="anata-listing-titles" content="{elemental}">'
             '<strong data-product-title="Earth Moon Magick Elemental Empath Oracle Card Set">'
             "Earth Moon Magick Elemental Empath Oracle Card Set</strong>"
         )
         self.assertNotIn("unmatched product title", assess_deck_content(kept_front))
+        anima_shown = (
+            f'<meta name="anata-listing-titles" content="{anima}">'
+            '<strong data-product-title="Anima Tarot de Marseille Cards">'
+            "Anima Tarot de Marseille Cards</strong>"
+        )
+        self.assertNotIn("unmatched product title", assess_deck_content(anima_shown))
+        jerky_raw = "IChoose Sweet & Spicy Mushroom Jerky, Vegan Shiitake, 10 Count (8.8 Ounce (Pack of 1))"
+        cajun_raw = "IChoose Cajun Mushroom Jerky, Vegan Shiitake Snack, 10 Count (8.8 Ounce (Pack of 1))"
+        for raw, cleaned in (
+            (jerky_raw, usable_product_title(jerky_raw, brand="IChoose")),
+            (cajun_raw, usable_product_title(cajun_raw, brand="IChoose")),
+        ):
+            deck = (
+                f'<meta name="anata-listing-titles" content="{raw}">'
+                f'<strong data-product-title="{cleaned}">{cleaned}</strong>'
+            )
+            self.assertNotIn("unmatched product title", assess_deck_content(deck), cleaned)
+        site = "fwee US | New and Innovative: The Future of Makeup"
+        site_deck = (
+            '<meta name="anata-brand" content="fwee">'
+            '<meta name="anata-listing-titles" content="fwee Lip & Cheek Blurry Pudding Pot">'
+            f'<strong data-product-title="{site}">{site}</strong>'
+        )
+        findings = assess_deck_content(site_deck)
+        self.assertIn("site title", findings)
+        self.assertIn("unmatched product title", findings)
+        grip = (
+            "Grip Stick - Hydrating Lip Treatment for Dry Lips with Nourishing "
+            "Ingredients and a Smooth Lightweight Finish"
+        )
+        grip_deck = (
+            '<meta name="anata-brand" content="Sonrei">'
+            f'<meta name="anata-listing-titles" content="{grip}">'
+            '<strong data-product-title="Grip Stick">Grip Stick</strong>'
+        )
+        self.assertNotIn("unmatched product title", assess_deck_content(grip_deck))
+        self.assertIn(
+            "unmatched product title",
+            assess_deck_content(
+                '<meta name="anata-brand" content="Sonrei">'
+                f'<meta name="anata-listing-titles" content="{grip}">'
+                '<strong data-product-title="Sonrei">Sonrei</strong>'
+            ),
+        )
+        self.assertIn(
+            "unmatched product title",
+            assess_deck_content(
+                '<meta name="anata-brand" content="Earth Moon Magick">'
+                f'<meta name="anata-listing-titles" content="{anima}">'
+                '<strong data-product-title="Earth Moon Magick">Earth Moon Magick</strong>'
+            ),
+        )
+        self.assertIn(
+            "unmatched product title",
+            assess_deck_content(
+                f'<meta name="anata-listing-titles" content="{jerky_raw}">'
+                '<strong data-product-title="Price">Price</strong>'
+            ),
+        )
+        cjk = "Acme 保湿面霜"
+        self.assertNotIn(
+            "unmatched product title",
+            assess_deck_content(
+                '<meta name="anata-brand" content="Acme">'
+                f'<meta name="anata-listing-titles" content="{cjk}">'
+                f'<strong data-product-title="{cjk}">{cjk}</strong>'
+            ),
+        )
+        self.assertIn(
+            "unmatched product title",
+            assess_deck_content(
+                '<meta name="anata-brand" content="Acme">'
+                f'<meta name="anata-listing-titles" content="{cjk}">'
+                '<strong data-product-title="Acme">Acme</strong>'
+            ),
+        )
+
+    def test_unicode_titles_are_not_placeholders(self) -> None:
+        self.assertTrue(price_label_is_placeholder(""))
+        self.assertTrue(price_label_is_placeholder("$"))
+        self.assertTrue(price_label_is_placeholder("Price"))
+        self.assertFalse(price_label_is_placeholder("保湿面霜"))
+        cases = (
+            ("保湿面霜", "保湿面霜", "花王", False),
+            ("Acme 保湿面霜", "Acme 保湿面霜", "Acme", False),
+            ("花王", "花王 保湿面霜", "花王", True),
+            ("Acme", "Acme 保湿面霜", "Acme", True),
+            ("Price", "保湿面霜", "花王", True),
+            ("$", "保湿面霜", "花王", True),
+            ("Crème Hydratante", "Crème Hydratante", "Nivea", False),
+            ("Увлажняющий крем", "Увлажняющий крем", "Нивея", False),
+            ("كريم مرطب", "كريم مرطب", "نيفيا", False),
+            ("Grip Stick", "Grip Stick - Hydrating Lip Treatment for Dry Lips", "Sonrei", False),
+            ("Sonrei", "Grip Stick - Hydrating Lip Treatment for Dry Lips", "Sonrei", True),
+            ("fwee US | New and Innovative: The Future of Makeup", "fwee Lip & Cheek Blurry Pudding Pot", "fwee", True),
+        )
+        for shown, raw, brand, should_fail in cases:
+            deck = (
+                f'<meta name="anata-brand" content="{brand}">'
+                f'<meta name="anata-listing-titles" content="{raw}">'
+                f'<strong data-product-title="{shown}">{shown}</strong>'
+            )
+            findings = assess_deck_content(deck)
+            if should_fail:
+                self.assertTrue(findings, shown)
+            else:
+                self.assertNotIn("unmatched product title", findings, shown)
 
 
 class CaseStudyTests(unittest.TestCase):

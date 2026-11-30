@@ -10,6 +10,7 @@ import json
 import mimetypes
 import re
 import secrets
+import unicodedata
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -556,18 +557,26 @@ _PLACEHOLDER_PRICE_WORDS = frozenset({
 })
 
 
+def _fold(value: str) -> str:
+    """NFKC plus casefold, so accented and non-Latin text compare stably."""
+
+    return unicodedata.normalize("NFKC", str(value or "")).casefold()
+
+
 def _title_tokens(value: str) -> list[str]:
-    return re.findall(r"[a-z0-9]+", str(value or "").lower())
+    """Unicode words. A CJK run stays one token. ASCII-only classes are not used."""
+
+    return re.findall(r"\w+", _fold(value), flags=re.UNICODE)
 
 
 def _is_brand_plus_region(title: str, brand: str) -> bool:
-    tokens = str(title or "").split()
-    brand_tokens = [token for token in str(brand or "").split() if token]
+    tokens = _title_tokens(title)
+    brand_tokens = _title_tokens(brand)
     if not tokens or not brand_tokens or len(tokens) <= len(brand_tokens):
         return False
-    if [token.lower() for token in tokens[: len(brand_tokens)]] != [token.lower() for token in brand_tokens]:
+    if tokens[: len(brand_tokens)] != brand_tokens:
         return False
-    return all(token.lower() in _REGION_SUFFIXES for token in tokens[len(brand_tokens) :])
+    return all(token in _REGION_SUFFIXES for token in tokens[len(brand_tokens) :])
 
 
 def looks_like_site_title(title: str, brand: str = "") -> bool:
@@ -589,7 +598,7 @@ def looks_like_site_title(title: str, brand: str = "") -> bool:
         cleaned = strip_site_title_noise(raw, brand=brand)
         if (
             not cleaned
-            or cleaned.lower() == str(brand or "").strip().lower()
+            or _fold(cleaned) == _fold(brand)
             or _is_brand_plus_region(cleaned, brand)
             or _SLOGAN_TITLE_RE.search(cleaned)
             or (words and all(word in _CATEGORY_TITLE_WORDS for word in _title_tokens(cleaned)))
@@ -649,7 +658,7 @@ def _is_brand_only(title: str, brand: str) -> bool:
     brand_clean = _clean_listing_title(brand)
     if not cleaned or not brand_clean:
         return False
-    return cleaned.casefold() == brand_clean.casefold()
+    return _fold(cleaned) == _fold(brand_clean)
 
 
 def usable_product_title(title: str, brand: str = "", fallback: str = "") -> str:
@@ -666,7 +675,7 @@ def usable_product_title(title: str, brand: str = "", fallback: str = "") -> str
         if not raw or looks_like_site_title(raw, brand):
             return ""
         segments = _title_segments(raw)
-        long_title = len(raw) > _LONG_TITLE or any(len(part.split()) >= 8 for part in segments[1:])
+        long_title = len(raw) > _LONG_TITLE or any(len(_title_tokens(part)) >= 8 for part in segments[1:])
         if long_title and len(segments) > 1:
             chosen = ""
             for part in segments:
@@ -678,7 +687,7 @@ def usable_product_title(title: str, brand: str = "", fallback: str = "") -> str
         tidied = _tidy_title_residue(raw)
         if long_title and "," in tidied:
             head = _tidy_title_residue(tidied.split(",", 1)[0])
-            if len(head.split()) >= 3 and not _is_brand_only(head, brand):
+            if len(_title_tokens(head)) >= 3 and not _is_brand_only(head, brand):
                 return head
         if not tidied or _is_brand_only(tidied, brand):
             return ""
@@ -691,12 +700,16 @@ def usable_product_title(title: str, brand: str = "", fallback: str = "") -> str
 
 
 def price_label_is_placeholder(value: str) -> bool:
-    """True when a scrape stored a label such as 'Price' instead of an amount."""
+    """True when a scrape stored a label such as 'Price' or '$' instead of an amount.
 
-    text = re.sub(r"\s+", " ", str(value or "")).strip()
+    Missing tokens means the text has no letters or digits at all. A title
+    written only in non-Latin letters is a product name, not a placeholder.
+    """
+
+    text = _fold(re.sub(r"\s+", " ", str(value or "")).strip())
     if not text:
         return True
-    if re.search(r"\d", text):
+    if any(ch.isdigit() for ch in text):
         return False
     words = _title_tokens(text)
     if not words:
