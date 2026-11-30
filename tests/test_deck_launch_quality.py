@@ -269,6 +269,74 @@ class CatalogAndCopyTests(unittest.TestCase):
         self.assertIn("Section 03 · Offers", rendered)
 
 
+def _plain(value: str) -> str:
+    text = re.sub(r"<[^>]+>", " ", value or "")
+    text = re.sub(r"[^a-z0-9 ]+", " ", text.casefold())
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _near_copy(left: str, right: str) -> bool:
+    if not left or not right:
+        return False
+    if left == right:
+        return True
+    if len(left) >= 20 and left in right:
+        return True
+    if len(right) >= 20 and right in left:
+        return True
+    left_tokens = set(left.split())
+    right_tokens = set(right.split())
+    if len(left_tokens) < 4 or len(right_tokens) < 4:
+        return False
+    shared = len(left_tokens & right_tokens)
+    return shared / min(len(left_tokens), len(right_tokens)) >= 0.75
+
+
+def assert_no_repeated_prospect_copy(html: str) -> None:
+    """Section bands must not repeat the following card title or subtitle."""
+
+    visible = re.sub(r"<style\b[^>]*>.*?</style>", " ", html, flags=re.I | re.S)
+    visible = re.sub(r"<script\b[^>]*>.*?</script>", " ", visible, flags=re.I | re.S)
+    visible = re.sub(r'<aside class="rail".*?</aside>', " ", visible, flags=re.I | re.S)
+    seen: dict[str, int] = {}
+    for raw in re.findall(r">(.*?)<", visible, flags=re.S):
+        sentence = re.sub(r"\s+", " ", raw).strip()
+        if len(sentence) < 40:
+            continue
+        seen[sentence] = seen.get(sentence, 0) + 1
+    repeated = [sentence for sentence, count in seen.items() if count > 1]
+    assert repeated == [], repeated
+    bands = list(
+        re.finditer(
+            r'<div class="section-divider"[^>]*>\s*<div class="sd-num">\d+</div>\s*<div>\s*'
+            r'<p class="sd-eye">.*?</p>\s*<h2 class="sd-h">(.*?)</h2>\s*<p class="sd-thesis">(.*?)</p>',
+            visible,
+            flags=re.I | re.S,
+        )
+    )
+    slides = list(
+        re.finditer(
+            r'<h2 class="slide-title">(.*?)</h2>.*?<p class="caption">(.*?)</p>',
+            visible,
+            flags=re.I | re.S,
+        )
+    )
+    collisions = []
+    for band in bands:
+        following = next((slide for slide in slides if slide.start() > band.end()), None)
+        if following is None:
+            continue
+        band_bits = (_plain(band.group(1)), _plain(band.group(2)))
+        card_bits = (_plain(following.group(1)), _plain(following.group(2)))
+        for band_bit in band_bits:
+            for card_bit in card_bits:
+                if _near_copy(band_bit, card_bit):
+                    collisions.append((band.group(1), following.group(1)))
+            if _near_copy(band_bits[0], band_bits[1]):
+                collisions.append((band.group(1), band.group(2)))
+    assert collisions == [], collisions
+
+
 def _product_page(name: str, description: str, price: str) -> tuple[int, str, str]:
     offer = ""
     if price:
@@ -466,18 +534,17 @@ class LaunchDeckTests(unittest.TestCase):
         _result, summary = self._generate(with_evidence=True, amazon_status="absent")
         html = str(summary.get("deck_html") or "")
         self.assertIn("is not an Amazon seller", html)
-        visible = re.sub(r"<style\b[^>]*>.*?</style>", " ", html, flags=re.I | re.S)
-        visible = re.sub(r"<script\b[^>]*>.*?</script>", " ", visible, flags=re.I | re.S)
-        visible = re.sub(r'<aside class="rail".*?</aside>', " ", visible, flags=re.I | re.S)
-        texts = re.findall(r">(.*?)<", visible, flags=re.S)
-        seen: dict[str, int] = {}
-        for raw in texts:
-            sentence = re.sub(r"\s+", " ", raw).strip()
-            if len(sentence) < 40:
-                continue
-            seen[sentence] = seen.get(sentence, 0) + 1
-        repeated = [sentence for sentence, count in seen.items() if count > 1]
-        self.assertEqual(repeated, [])
+        self.assertIn("Agency launch", html)
+        self.assertNotIn(">DFY<", html)
+        self.assertIn("We review this plan and pick your launch products.", html)
+        self.assertEqual(html.count("B2B launch would be a new account type for us."), 1)
+        assert_no_repeated_prospect_copy(html)
+
+    def test_unknown_amazon_deck_has_no_repeated_headings(self) -> None:
+        _result, summary = self._generate(with_evidence=True, amazon_status="unknown")
+        html = str(summary.get("deck_html") or "")
+        self.assertNotIn("is not an Amazon seller", html)
+        assert_no_repeated_prospect_copy(html)
 
     def test_stored_follow_up_date_changes_only_in_the_response(self) -> None:
         from tests.test_deck_generator import DeckRoutingTests

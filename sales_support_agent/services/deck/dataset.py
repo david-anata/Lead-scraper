@@ -237,10 +237,8 @@ def _build_target_snapshot_text(
             f"{brand_name} is already on Amazon. The sections below use the confirmed listings "
             "rather than repeating the summary."
         )
-    site_line = f"{_brand_product_reference(brand_name)} is described from its own site."
-    if amazon_status == "absent":
-        return f"{site_line} {brand_name} is not an Amazon seller."
-    return site_line
+    del amazon_status
+    return f"{_brand_product_reference(brand_name)} is described from its own site."
 def _build_market_summary(
     brand_name: str,
     xray_report: Helium10XrayReport,

@@ -2512,16 +2512,16 @@ class DeckGenerationService:
         else:
             _div_market = _section_divider(
                 "sec-01", "01", "Section · The brand",
-                f"What {target_brand_display} publishes on its site",
-                f"What {target_brand_display} publishes: the products, the prices the site states, and the story on the page.",
+                "The catalog",
+                "Names and images from the product pages, plus a price when the page states one.",
                 ["Store description", "Named products", "Price when the page states one"],
             )
         if market_mode == "dtc":
             _div_target = _section_divider(
                 "sec-02", "02",
                 "Section · Market entry",
-                f"Where {target_brand_display} can enter",
-                "What the store already shows, and what the Amazon launch page still has to include.",
+                "The opening",
+                "Positioning already on the store, and the pieces the launch page still needs.",
                 ["Store positioning", "What is already clear", "What the launch page needs"],
             )
         else:
@@ -2538,29 +2538,29 @@ class DeckGenerationService:
             )
         _div_competitors = _section_divider(
             "sec-03", "03", "Section · Competitive landscape",
-            "Who owns the page-one real estate",
-            "The top brands competing for the same buyer, by revenue, share, BSR, and review density.",
+            "The field",
+            "Revenue, share, rank, and review density for the brands in this search.",
             ["Top 10 ranked", "Share of category", "Where you fit"],
         ) if market_ready else (
             _section_divider(
                 "sec-03", "03", "Section · Competitive landscape",
-                "Who already sells in this search",
-                "Named products already selling in this search.",
+                "The field",
+                "Prices appear only when the search result shows one.",
                 ["Competitor names", "Price when the result shows one", "No category totals"],
             ) if _named_competitor_rows else ""
         )
         if _dtc_channel_plan:
             _div_search = _section_divider(
                 "sec-04", "04", "Section · Channel plan",
-                f"How {target_brand_display} would enter Amazon",
-                "Products, positioning, and the channel plan from the store. The Agency team launches and runs ads.",
+                "The entry plan",
+                "Listing, ads, and the other channels stay on one contract.",
                 ["Store positioning", "Channel plan", "Agency execution"],
             )
         else:
             _div_search = _section_divider(
                 "sec-04", "04", "Section · Search behavior",
-                "How buyers find products like yours",
-                "Keyword volume, ranking position, and the search-intent terms your title is missing.",
+                "Buyer language",
+                "Volume, rank, and the search-intent terms still missing from the title.",
                 ["Keyword opportunities", "Title and bullet coverage", "Support-term demand"],
             )
         _div_growth = _section_divider(
@@ -2573,15 +2573,15 @@ class DeckGenerationService:
             _div_conversion = _section_divider(
                 "sec-06", "06",
                 "Section · Launch page",
-                "What to build before launch",
-                "The Amazon listing, the image stack, and the measurement setup.",
+                "Before the listing",
+                "Copy, images, and measurement come before any ad spend.",
                 ["Launch page", "Listing recommendations", "Creative recommendations"],
             )
         else:
             _div_conversion = _section_divider(
                 "sec-06", "06",
                 "Section · Launch page" if launch_mode else "Section · Conversion & PDP",
-                "What to build before launch" if launch_mode else "Where the listing needs to improve",
+                "Before the listing" if launch_mode else "The page",
                 (
                     "What the category benchmark already does, and what this brand still has to build. Nothing here assumes an Amazon listing."
                     if launch_mode
@@ -2591,14 +2591,14 @@ class DeckGenerationService:
             )
         _div_offerings = _section_divider(
             "sec-07", "07", "Section · Service offerings",
-            "Integrated support model — what we do",
-            "One contract across the channels below.",
+            "The contract",
+            "Amazon, TikTok Shop, Shopify, fulfillment, and shipping sit on one agreement.",
             ["Amazon", "TikTok · Shopify", "3PL · Shipping OS"],
         )
         _div_method = "" if launch_mode or _amazon_presence == "absent" else _section_divider(
             "sec-08", "08", "Section · How it works",
-            "One operating loop: Sync, Analyze, Decide, Act, Confirm",
-            "How Anata Intelligence turns marketplace data into actions every day, with human approval on higher-risk changes.",
+            "The daily loop",
+            "Marketplace data becomes actions every day, with approval on higher-risk changes.",
             ["5-step loop", "Daily work", "Approval guardrails"],
         )
         if _b2b_without_studies:
@@ -2606,30 +2606,30 @@ class DeckGenerationService:
         else:
             _div_proof = _section_divider(
                 "sec-09", "09", "Section · Case studies",
-                "Brands that run on Anata",
+                "Proof",
                 "Published client results for the same audience.",
                 ["Client results", "Published sources"],
             )
         if include_recommended_plan and _lead_with_agency:
             _div_offers = _section_divider(
                 "sec-10", "10", "Section · Offer and pricing",
-                "Agency launch",
-                "Pick the launch products, then schedule kickoff.",
-                ["Agency launch", "Next steps"],
+                "Commercial terms",
+                "The retainer, the growth share, and the baseline are on the card.",
+                ["Retainer", "Growth share", "Kickoff"],
             )
         elif include_recommended_plan and _include_trial:
             _div_offers = _section_divider(
                 "sec-10", "10", "Section · Offer and pricing",
-                "Start with the platform. Add people when you want them.",
-                "A free 14-day trial, then plans from $99/mo. Add Anata's operators for done-for-you execution.",
-                ["Free 14-day trial", "Operator add-ons", "Next steps"],
+                "Ways to start",
+                "A trial first, then operators if you want them.",
+                ["Trial", "Operator add-ons", "Next steps"],
             )
         elif include_recommended_plan:
             _div_offers = _section_divider(
                 "sec-10", "10", "Section · Offer and pricing",
-                "Selected engagement",
-                "The commercial terms below are the offer selected for this brand.",
-                ["Selected offer", "Next steps"],
+                "Commercial terms",
+                "The retainer, the growth share, and the baseline are on the card.",
+                ["Retainer", "Growth share", "Kickoff"],
             )
         else:
             _div_offers = ""

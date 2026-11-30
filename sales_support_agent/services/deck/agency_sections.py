@@ -177,7 +177,7 @@ def render_offer_section(
         if lead_with_agency:
             heading = _head(
                 "Offer and pricing",
-                "Agency launch",
+                "How this launch is run",
                 "The terms for this launch are on the card.",
             )
         else:
