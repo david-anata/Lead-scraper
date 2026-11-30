@@ -212,7 +212,7 @@ _LAUNCH_ON_SELLER_RE = re.compile(
     re.IGNORECASE,
 )
 _PLACEHOLDER_PRICE_LINE_RE = re.compile(
-    r"price on the site:\s*(?!\$?\d)(?:price|sale|from|usd|dollars?)\b",
+    r"price on the site:\s*(?![^<\n]*\d)(?:price|sale|from|usd|dollars?)\b",
     re.IGNORECASE,
 )
 _SITE_TITLE_GATE_RE = re.compile(

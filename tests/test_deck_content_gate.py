@@ -77,6 +77,14 @@ class TitleNoiseTests(unittest.TestCase):
         )
         self.assertTrue(price_label_is_placeholder("Price"))
         self.assertFalse(price_label_is_placeholder("$18.00"))
+        self.assertFalse(price_label_is_placeholder("From $18.00"))
+        self.assertFalse(price_label_is_placeholder("USD 18.00"))
+        self.assertFalse(price_label_is_placeholder("Sale $18.00"))
+        for labeled in ("From $18.00", "USD 18.00", "Sale $18.00"):
+            self.assertNotIn(
+                "placeholder price",
+                assess_deck_content(f"<p>Price on the site: {labeled}</p>"),
+            )
         junk = (
             "<p>Price on the site: Price</p>"
             "<span>Your listing today</span><strong>fwee US | New and Innovative: The Future of Makeup</strong>"

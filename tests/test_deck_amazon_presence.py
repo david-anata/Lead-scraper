@@ -627,6 +627,13 @@ class DeckAmazonStatusTests(unittest.TestCase):
         self.assertEqual(deck.lower().count("each tab shows the operating commitments we make per channel."), 1)
         self.assertIn("Focus on B0XVIVE002", deck)
         self.assertIn("Xvive U4 Monitor", deck)
+        card = deck.split('class="exec-product"', 1)[1].split('class="exec-grid"', 1)[0]
+        self.assertIn("Xvive U4 Monitor", card)
+        self.assertIn("B0XVIVE002", card)
+        self.assertIn("4.6", card)
+        self.assertNotIn("4.4", card)
+        self.assertNotIn("149", card)
+        self.assertIn("$199.00", deck)
 
     def test_site_title_and_placeholder_price_are_omitted(self) -> None:
         result, html = self._generate(

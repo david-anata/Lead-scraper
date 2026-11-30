@@ -1253,12 +1253,43 @@ class DeckGenerationService:
         if focus:
             focus_title = usable_product_title(str(focus.get("title") or ""), brand=target_brand)
             focus_asin = str(focus.get("asin") or "").strip()
+            switching = bool(focus_asin) and focus_asin.upper() != (resolved_target_asin or "").upper()
             if focus_title:
                 display_title = focus_title
-            elif not display_title:
+            elif switching or not display_title:
                 display_title = ""
             if focus_asin:
                 resolved_target_asin = focus_asin
+            if isinstance(focus.get("rating"), (int, float)):
+                target_rating_label = f"{float(focus['rating']):.1f}"
+            elif switching:
+                target_rating_label = ""
+            if isinstance(focus.get("review_count"), int):
+                target_review_count = int(focus["review_count"])
+            elif switching:
+                target_review_count = None
+            reviews_supported = target_review_count is not None
+            focus_price = str(focus.get("price") or "").strip()
+            if focus_price and not price_label_is_placeholder(focus_price):
+                target_price_label = focus_price
+                price_source = "amazon_listing"
+                price_on_site = False
+                price_supported = not metric_value_is_empty(focus_price)
+            elif switching:
+                target_price_label = ""
+                price_on_site = False
+                price_supported = False
+            focus_image = str(focus.get("image_url") or focus.get("image") or "").strip()
+            if focus_image:
+                target_image_url = focus_image
+                image_supported = True
+            elif switching:
+                target_image_url = ""
+                image_supported = False
+            if switching:
+                target_bsr_label = ""
+                target_revenue_label = ""
+                target_dimensions = ""
         target_state = _resolve_target_state(parsed_target["source_type"], target_row=target_row, hero_product=hero_product)
         if copy_status == "present" and target_state == "concept_only":
             target_state = "matched_market" if target_row is not None else "existing_seller"
