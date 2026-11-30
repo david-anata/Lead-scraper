@@ -362,8 +362,8 @@ def _render_niche_summary_brand_row(
 def _render_target_comparison_table(target: dict[str, Any], best_seller: XrayProduct | None, missing_image_asset: str = "") -> str:
     comparison_mode = str(target.get("comparison_mode", "") or "")
     launch_mode = comparison_mode == "concept_only"
-    direct_metric_reason = "Unavailable from direct target data."
-    benchmark_metric_reason = "Not present in the current niche export."
+    direct_metric_reason = "" if launch_mode else "Unavailable from direct target data."
+    benchmark_metric_reason = "" if launch_mode else "Not present in the current niche export."
     if comparison_mode == "live_unmatched":
         benchmark_metric_reason = "Not matched in the current niche export."
     target_price_number = _coerce_number(str(target.get("price", "") or ""))
@@ -684,15 +684,19 @@ def _product_to_gallery_item(product: XrayProduct) -> dict[str, str]:
         "image_url": product.image_url,
         "meta": f"{product.revenue_label} revenue · {product.bsr_label} BSR",
     }
-def listing_image_marker(url: str) -> str:
+def listing_image_marker(url: str, *, required: bool = True) -> str:
     """Record whether a shown listing has a real image URL.
 
-    The content gate reads this attribute. Fallback copy is not the signal.
+    The content gate reads this attribute. A launch card with no Amazon
+    photo is not a listing image, so it does not carry the missing marker.
     """
 
     cleaned = str(url or "").strip()
-    state = "present" if cleaned.startswith(("http://", "https://")) else "missing"
-    return f' data-listing-image="{state}"'
+    if cleaned.startswith(("http://", "https://")):
+        return ' data-listing-image="present"'
+    if not required:
+        return ""
+    return ' data-listing-image="missing"'
 
 
 def _render_gallery_card(item: dict[str, Any]) -> str:
@@ -956,10 +960,12 @@ def _render_target_plain_metric(value: str, *, missing_reason: str) -> str:
     cleaned = str(value or "").strip()
     if cleaned and cleaned.lower() not in {"n/a", "na", "unavailable"}:
         return _render_plain_metric(cleaned)
+    reason = str(missing_reason or "").strip()
+    reason_html = f"<span class='metric-delta'>{html.escape(reason)}</span>" if reason else ""
     return (
         "<div class='comparison-metric comparison-metric-missing'>"
         "<strong>Unavailable</strong>"
-        f"<span class='metric-delta'>{html.escape(missing_reason)}</span>"
+        f"{reason_html}"
         "</div>"
     )
 def _render_metric_with_delta(display_value: str, target_value: float | None, benchmark_value: float | None, *, inverse: bool, unit: str = "number") -> str:
@@ -978,10 +984,12 @@ def _render_target_metric(
     cleaned = str(display_value or "").strip()
     if cleaned and cleaned.lower() not in {"n/a", "na", "unavailable"}:
         return _render_metric_with_delta(cleaned, target_value, benchmark_value, inverse=inverse, unit=unit)
+    reason = str(missing_reason or "").strip()
+    reason_html = f"<span class='metric-delta'>{html.escape(reason)}</span>" if reason else ""
     return (
         "<div class='comparison-metric comparison-metric-missing'>"
         "<strong>Unavailable</strong>"
-        f"<span class='metric-delta'>{html.escape(missing_reason)}</span>"
+        f"{reason_html}"
         "</div>"
     )
 def _render_help_badge(text: str) -> str:
@@ -1058,7 +1066,7 @@ def render_visual_proof_panel(
     return (
         "<div class='visual-proof-panel'>"
         "<div class='visual-proof-grid'>"
-        f"<figure class='visual-proof-card visual-proof-target'{listing_image_marker(target_image)}>"
+        f"<figure class='visual-proof-card visual-proof-target'{listing_image_marker(target_image, required=not launch_mode or bool(target_image))}>"
         f"<div class='visual-proof-thumb'>{_media(target_image)}</div>"
         "<figcaption>"
         f"<span class='eyebrow-subtle'>{'Launch product' if launch_mode else 'Your listing today'}</span>"

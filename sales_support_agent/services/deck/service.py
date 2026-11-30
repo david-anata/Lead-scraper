@@ -255,6 +255,16 @@ def _estimate_target_units(*, target_row, hero_product) -> int:
     return 0
 
 
+def _name_the_category(lines: list[str], category: str) -> list[str]:
+    """Replace the placeholder phrase "this category" with the real label."""
+
+    label = re.sub(r"\s+", " ", str(category or "")).strip() or "the category"
+    return [
+        re.sub(r"\bthis category\b", label, str(line), flags=re.IGNORECASE)
+        for line in lines
+    ]
+
+
 def _detect_niche_mismatch(
     *,
     target_title: str,
@@ -962,15 +972,6 @@ class DeckGenerationService:
         # the deck doesn't silently glue mismatched datasets together (as
         # happened with the Waiu Bottles deck — breast milk cooler target
         # paired with hair-care keywords and a dog-food category).
-        mismatch_warning = _detect_niche_mismatch(
-            target_title=hero_product.title or parsed_target.get("product_name", ""),
-            keyword_report=keyword_report,
-            cerebro_report=cerebro_report,
-            xray_report=xray_report,
-        )
-        if mismatch_warning:
-            warnings.append(mismatch_warning)
-
         verified_target_asin = (parsed_target["asin"] or hero_product.asin).strip()
         # A website with no ASIN is not proof the brand is off Amazon.
         # Amazon presence is resolved later by search. Still do not score the
@@ -1109,6 +1110,25 @@ class DeckGenerationService:
             short_name = ""
         short_name = usable_short_name(target_brand, short_name)
         display_title = scrub_scraped_page_chrome(display_title)
+        # A homepage title such as "Home - Babaco Alarm Systems" does not
+        # describe the niche. When the operator named the category, compare
+        # the CSVs to that label, not to the scraped page title.
+        if launch_source and (category_label or resolved_category_label):
+            niche_reference = " ".join(
+                part
+                for part in (category_label, resolved_category_label, hero_product.product_type)
+                if str(part or "").strip()
+            )
+        else:
+            niche_reference = display_title or hero_product.title or parsed_target.get("product_name", "")
+        mismatch_warning = _detect_niche_mismatch(
+            target_title=niche_reference,
+            keyword_report=keyword_report,
+            cerebro_report=cerebro_report,
+            xray_report=xray_report,
+        )
+        if mismatch_warning:
+            warnings.append(mismatch_warning)
         if hero_product.description:
             hero_product = replace(hero_product, description=scrub_scraped_page_chrome(hero_product.description))
         seo_recommendations = _build_seo_recommendations(
@@ -1249,6 +1269,10 @@ class DeckGenerationService:
                     creative_recommendations = _reasoned["creative"]
         except Exception:  # noqa: BLE001 - never break deck generation
             pass
+        _category_name = resolved_category_label or category_label
+        seo_recommendations = _name_the_category(seo_recommendations, _category_name)
+        cro_recommendations = _name_the_category(cro_recommendations, _category_name)
+        creative_recommendations = _name_the_category(creative_recommendations, _category_name)
 
         category_terms = _presence_category_terms(
             category_label=resolved_category_label,
@@ -1368,6 +1392,15 @@ class DeckGenerationService:
         if copy_status == "present" and target_state == "concept_only":
             target_state = "matched_market" if target_row is not None else "existing_seller"
         launch_mode = target_state == "concept_only"
+        # A website with no confirmed Amazon listing is a launch plan, even
+        # when a competitor export is attached as the category benchmark.
+        if (
+            parsed_target["source_type"] == "website"
+            and copy_status != "present"
+            and not str(resolved_target_asin or "").strip()
+            and target_xray_row is None
+        ):
+            market_mode = "dtc"
         target_strengths, target_gaps = _build_target_opportunities(
             comparison_mode=target_state,
             brand_name=target_brand,
@@ -1892,6 +1925,10 @@ class DeckGenerationService:
             else:
                 _gallery_target["image_url"] = ""
         gallery_items = [_gallery_target] + [_product_to_gallery_item(product) for product in primary_competitors[:4]]
+        if launch_mode and not _existing_seller:
+            gallery_items = [
+                item for item in gallery_items if str(item.get("image_url") or "").strip()
+            ]
         if _existing_seller:
             seen_images = {str(item.get("image_url") or "").strip() for item in gallery_items if isinstance(item, dict)}
             for listing in _amazon_listings:
@@ -2265,7 +2302,9 @@ class DeckGenerationService:
                 f'<p class="val">{html.escape(_observed_price)}</p>'
                 f'<p class="delta">stated on the store page</p></div>'
             )
-        if _has_growth and market_ready:
+        if _has_growth and market_ready and (
+            getattr(growth_plan_obj, "current_sessions_known", False) or _amazon_presence == "present"
+        ):
             _exec_tiles_html += (
                 f'<div class="exec-tile">'
                 f'<p class="lab">Sessions today</p>'
@@ -2341,7 +2380,7 @@ class DeckGenerationService:
             _target_meta_bits.append(html.escape(str(target.get("reviews"))))
         _exec_product_html = (
             f'<div class="exec-product">'
-            f'<div class="pic"{listing_image_marker(_target_image_url)}>'
+            f'<div class="pic"{listing_image_marker(_target_image_url, required=not launch_mode or bool(_target_image_url))}>'
             f'<span class="label-tag">Target</span>'
             f'{_target_pic_inner}'
             f'</div>'
