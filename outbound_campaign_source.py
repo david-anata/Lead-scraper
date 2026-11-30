@@ -482,7 +482,10 @@ def pull_new_store_180d(
 
     The cursor key omits ``f:cratmin`` so the walk continues tomorrow
     instead of restarting when the rolling date moves. A dead cursor is
-    dropped and the page is read again.
+    dropped and the page is read again. A full page with no next cursor
+    is the old pagination stop. The rank watermark then continues the
+    walk, the same way the other campaign pulls do, so the next morning
+    does not reread a window whose domains are already seen.
     """
 
     import outbound_instantly_push as push
@@ -498,10 +501,14 @@ def pull_new_store_180d(
     if want <= 0 or not (api_key or "").strip():
         return out
     filters = campaigns.new_store_180d_filters(now)
+    direction = _rank_direction(filters)
     cursor_params = {key: value for key, value in filters.items() if key != "f:cratmin"}
     cursor_key = pipeline.storeleads_cursor_key(campaigns.NEW_STORE_180D_KEY, cursor_params)
     cursor = pipeline.load_storeleads_cursor(engine, cursor_key) if engine is not None else None
-    checkpoint = cursor or ""
+    frontier = pipeline.load_storeleads_frontier(engine, cursor_key) if engine is not None else None
+    checkpoint_cursor = cursor or ""
+    checkpoint_frontier = frontier
+    active = filters if cursor or not frontier else _with_frontier(filters, frontier, direction)
     fresh: list[dict[str, Any]] = []
     stale_reset = False
     pages = 0
@@ -509,12 +516,13 @@ def pull_new_store_180d(
         pages += 1
         requested = cursor
         try:
-            page = fetch(api_key, extra_params=filters, cursor=cursor, page_size=_PAGE_SIZE)
+            page = fetch(api_key, extra_params=active, cursor=cursor, page_size=_PAGE_SIZE)
         except Exception as exc:  # noqa: BLE001
             if requested and not stale_reset:
                 stale_reset = True
                 cursor = None
                 pipeline.save_storeleads_cursor(engine, cursor_key, "")
+                active = _with_frontier(filters, frontier, direction) if frontier else filters
                 continue
             out["error"] = str(exc)[:200]
             logger.exception("[outbound-campaign-source] new_store_180d StoreLeads failed")
@@ -524,6 +532,7 @@ def pull_new_store_180d(
             stale_reset = True
             cursor = None
             pipeline.save_storeleads_cursor(engine, cursor_key, "")
+            active = _with_frontier(filters, frontier, direction) if frontier else filters
             continue
         if page_error:
             out["error"] = page_error
@@ -532,8 +541,10 @@ def pull_new_store_180d(
             pipeline.save_storeleads_cursor(engine, cursor_key, "")
             break
         stopped_early = False
+        scanned_now: list[dict[str, Any]] = []
         for store in domains:
             out["scanned"] += 1
+            scanned_now.append(store)
             lead = _lead_from(store, campaigns.NEW_STORE_180D_KEY)
             if lead is None:
                 continue
@@ -555,11 +566,29 @@ def pull_new_store_180d(
             if len(fresh) >= want:
                 stopped_early = True
                 break
-        pipeline.save_storeleads_cursor(
-            engine, cursor_key, (requested if stopped_early else cursor) or "",
-        )
-        if stopped_early or not cursor:
+        previous = frontier
+        frontier = _advance_frontier(frontier, scanned_now, direction)
+        pipeline.save_storeleads_frontier(engine, cursor_key, frontier)
+        if stopped_early:
+            pipeline.save_storeleads_cursor(engine, cursor_key, requested or "")
             break
+        if cursor:
+            pipeline.save_storeleads_cursor(engine, cursor_key, cursor)
+            continue
+        pipeline.save_storeleads_cursor(engine, cursor_key, "")
+        # A full page with no next cursor is the old pagination stop.
+        # Keep walking by rank when the watermark actually moved.
+        if (
+            frontier
+            and frontier != previous
+            and len(domains) >= _PAGE_SIZE
+            and len(fresh) < want
+            and pages < _MAX_PAGES
+        ):
+            active = _with_frontier(filters, frontier, direction)
+            cursor = None
+            continue
+        break
     saved = len(fresh)
     if fresh and record is not None:
         try:
@@ -570,7 +599,8 @@ def pull_new_store_180d(
         if saved < len(fresh):
             for lead in fresh:
                 seen.discard(lead["domain"])
-            pipeline.save_storeleads_cursor(engine, cursor_key, checkpoint)
+            pipeline.save_storeleads_cursor(engine, cursor_key, checkpoint_cursor)
+            pipeline.save_storeleads_frontier(engine, cursor_key, checkpoint_frontier)
             if saved <= 0:
                 out["error"] = out["error"] or "could not record leads"
             fresh = []

@@ -328,6 +328,71 @@ class NewStoreRoutingTests(unittest.TestCase):
         self.assertEqual(summary["recorded"], 3)
         self.assertLessEqual(summary["new_store_180d"], campaigns.NEW_STORE_180D_MAX_PER_RUN)
 
+    def test_a_full_page_without_a_cursor_continues_past_the_rank_frontier(self):
+        """A truncated page must not make the next morning reread the same ranks.
+
+        StoreLeads can return a full page and no next cursor. The domains on
+        that page are then seen, and a restart would find nothing even though
+        matching stores sit past the cutoff.
+        """
+
+        page_size = source._PAGE_SIZE
+        head = [
+            _store(f"old{index}.com", rank=20_000 - index)
+            for index in range(page_size)
+        ]
+        lowest = 20_000 - (page_size - 1)
+        seen = {store["name"] for store in head}
+        calls: list[dict] = []
+
+        def fetch(api_key, **kwargs):
+            filters = dict(kwargs["extra_params"])
+            calls.append(filters)
+            bound = filters.get("f:rankmax")
+            if bound is None:
+                return SimpleNamespace(domains=head, next_cursor=None, error="")
+            return SimpleNamespace(
+                domains=[_store(f"past-{bound}.com", rank=int(bound))],
+                next_cursor=None,
+                error="",
+            )
+
+        def record(leads, recipe_key):
+            self.assertEqual(recipe_key, "new_store_180d")
+            return len(leads)
+
+        engine = create_engine("sqlite://")
+        first = source.pull_new_store_180d(
+            api_key="storeleads-key",
+            now=NOW,
+            seen=seen,
+            want=1,
+            fetch=fetch,
+            engine=engine,
+            record=record,
+        )
+        self.assertEqual([lead["domain"] for lead in first["leads"]], [f"past-{lowest - 1}.com"])
+        self.assertNotIn("f:rankmax", calls[0])
+        self.assertEqual(calls[1]["f:rankmax"], lowest - 1)
+        self.assertGreaterEqual(first["skipped_seen"], page_size)
+
+        calls.clear()
+        second = source.pull_new_store_180d(
+            api_key="storeleads-key",
+            now=NOW,
+            seen=seen,
+            want=1,
+            fetch=fetch,
+            engine=engine,
+            record=record,
+        )
+        self.assertIn("f:rankmax", calls[0])
+        self.assertEqual(calls[0]["f:rankmax"], lowest - 2)
+        self.assertEqual([lead["domain"] for lead in second["leads"]], [f"past-{lowest - 2}.com"])
+        self.assertTrue(all(not domain.startswith("old") for domain in (
+            lead["domain"] for lead in second["leads"]
+        )))
+
 
 if __name__ == "__main__":
     unittest.main()
