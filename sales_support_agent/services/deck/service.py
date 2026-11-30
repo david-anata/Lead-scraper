@@ -346,6 +346,42 @@ def _deck_short_name(*, title: str, brand: str, explicit_brand: str) -> str:
     return ""
 
 
+def _presence_category_terms(
+    *,
+    category_label: str,
+    operator_label: str,
+    niche_keyword: str,
+    categories: list[str],
+    keywords: list[str],
+    word_frequency: list[str],
+) -> list[str]:
+    """Category and keyword phrases the Amazon presence check can overlap."""
+
+    terms: list[str] = []
+    for value in (category_label, operator_label, niche_keyword, *categories, *keywords[:40], *word_frequency[:40]):
+        text = str(value or "").strip()
+        if text and text not in terms:
+            terms.append(text)
+    return terms
+
+
+def _presence_product_terms(
+    *,
+    title: str,
+    description: str,
+    product_type: str,
+    tags: tuple[str, ...] | list[str],
+) -> list[str]:
+    """Product language from the brand website, not from Amazon."""
+
+    terms: list[str] = []
+    for value in (title, description, product_type, " ".join(str(tag) for tag in tags if str(tag).strip())):
+        text = str(value or "").strip()
+        if text and text not in terms:
+            terms.append(text)
+    return terms
+
+
 class DeckGenerationService:
     def __init__(
         self,
@@ -562,6 +598,8 @@ class DeckGenerationService:
         domain: str,
         source_type: str,
         attached_asin: str,
+        category_terms: list[str] | tuple[str, ...] = (),
+        product_terms: list[str] | tuple[str, ...] = (),
     ):
         """Confirm Amazon presence before any deck claims the brand is absent.
 
@@ -580,11 +618,24 @@ class DeckGenerationService:
             return attached_presence(attached_asin)
         lookup = getattr(self, "amazon_lookup", None)
         if lookup is None:
-            return lookup_brand_on_amazon(brand, domain=domain)
+            return lookup_brand_on_amazon(
+                brand,
+                domain=domain,
+                category_terms=category_terms,
+                product_terms=product_terms,
+            )
         try:
-            found = lookup(brand, domain=domain)
+            found = lookup(
+                brand,
+                domain=domain,
+                category_terms=category_terms,
+                product_terms=product_terms,
+            )
         except TypeError:
-            found = lookup(brand)
+            try:
+                found = lookup(brand, domain=domain)
+            except TypeError:
+                found = lookup(brand)
         if isinstance(found, AmazonPresence):
             return found
         return unknown_presence("error", "Amazon lookup returned an unexpected result.")
@@ -1199,18 +1250,38 @@ class DeckGenerationService:
         except Exception:  # noqa: BLE001 - never break deck generation
             pass
 
+        category_terms = _presence_category_terms(
+            category_label=resolved_category_label,
+            operator_label=category_label,
+            niche_keyword=_niche_keyword_raw,
+            categories=[product.category for product in xray_report.products],
+            keywords=_all_keyword_phrases,
+            word_frequency=[
+                item.word
+                for item in (word_frequency_report.words if word_frequency_report else [])
+            ],
+        )
+        product_terms = _presence_product_terms(
+            title=hero_product.title,
+            description=hero_product.description,
+            product_type=hero_product.product_type,
+            tags=hero_product.tags,
+        )
         amazon_presence = self._lookup_amazon_presence(
             brand=target_brand,
             domain=hero_product.source_url or parsed_target.get("source_url", ""),
             source_type=parsed_target["source_type"],
             attached_asin=resolved_target_asin,
+            category_terms=category_terms,
+            product_terms=product_terms,
         )
         # An attached ASIN on a full Amazon deck keeps the benchmark narrative.
         # The same attachment on a store URL with no competitor export is still
         # a confirmed seller, and the launch template would fail the gate.
         copy_status = "" if amazon_presence.source == "attached_listing" and market_mode != "dtc" else amazon_presence.status
-        if amazon_presence.source != "attached_listing":
-            warnings.append(f"Amazon presence: {amazon_presence.status} ({amazon_presence.source}).")
+        from sales_support_agent.services.deck.amazon_presence import presence_warnings
+
+        warnings.extend(presence_warnings(amazon_presence))
         amazon_listings = [dict(item) for item in amazon_presence.listings if item.get("title") or item.get("asin")]
         if (
             not amazon_listings
