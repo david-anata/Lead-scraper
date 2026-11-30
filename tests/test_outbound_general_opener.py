@@ -110,6 +110,37 @@ def test_tier_selection_and_ugly_brands():
         assert "{{" not in line and "—" not in line and " - " not in line
 
 
+def test_foreign_product_url_does_not_become_the_gift_line():
+    foreign = {
+        "brand": "Belagio Enterprises",
+        "domain": "belagioenterprises.com",
+        "categories": "food_beverage",
+        "store_profile": {
+            "most_recently_published_product": {
+                "title": "Espresso beans",
+                "url": "https://rjsinger.com/products/espresso-beans",
+            },
+        },
+    }
+    line, source = op.general_opener(foreign)
+    assert "Espresso beans" not in line
+    assert line == "Belagio Enterprises has a look people remember."
+    assert source == "general:brand"
+    owned = {
+        "brand": "Belagio Enterprises",
+        "domain": "belagioenterprises.com",
+        "store_profile": {
+            "most_recently_published_product": {
+                "title": "House roast",
+                "url": "https://belagioenterprises.com/products/house-roast",
+            },
+        },
+    }
+    owned_line, owned_source = op.general_opener(owned)
+    assert owned_line == "Your House roast looks like an easy gift pick this season."
+    assert owned_source == "general:product"
+
+
 def test_category_cleaning_and_alcoholic_exclusion():
     assert op.clean_category_for_copy({"categories": "food_beverage"}) == "food and beverage"
     assert op.clean_category_for_copy({"categories": "/Business & Industrial/Agriculture"}) == ""

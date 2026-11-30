@@ -2253,7 +2253,8 @@ def clean_product_for_copy(lead: dict[str, Any]) -> str:
     """A product name safe to put in the gift line. Empty when it is not.
 
     Digits, dashes, links, template tags, and page chrome are rejected so
-    the sentence can name the product without inventing a fact.
+    the sentence can name the product without inventing a fact. A catalog
+    title is used only when its URL is on this store.
     """
 
     if not isinstance(lead, dict):
@@ -2266,7 +2267,9 @@ def clean_product_for_copy(lead: dict[str, Any]) -> str:
     product = profile.get("most_recently_published_product")
     if not isinstance(product, dict):
         product = lead.get("most_recently_published_product")
-    if isinstance(product, dict):
+    if isinstance(product, dict) and source_matches_store(
+        str(product.get("url") or ""), _store_domain(lead),
+    ):
         candidates.append(product.get("title"))
     brand = clean_brand_for_copy(lead)
     for raw in candidates:
