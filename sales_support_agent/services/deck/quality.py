@@ -247,6 +247,10 @@ _MISSING_IMAGE_RE = re.compile(
     r"no image available|no-product-image-available|class=['\"]gallery-item['\"][^>]*>\s*(?:<div[^>]*>)?\s*(?:&nbsp;)?\s*(?:</div>)?\s*</",
     re.IGNORECASE,
 )
+_LISTING_IMAGE_MISSING_RE = re.compile(
+    r"""data-listing-image=(['"])missing\1""",
+    re.IGNORECASE,
+)
 _GENERIC_ADVICE_RE = re.compile(
     r"tighten the claim hierarchy|listing optimization is the unlock|market entry is the unlock",
     re.IGNORECASE,
@@ -376,7 +380,7 @@ def assess_deck_content(html_text: str, *, amazon_presence: str = "") -> list[st
         findings.append("site title")
     if _INTERNAL_NOTE_RE.search(visible):
         findings.append("internal note")
-    if _MISSING_IMAGE_RE.search(text):
+    if _shown_listing_lacks_image(text):
         findings.append("missing image")
     if _GENERIC_ADVICE_RE.search(visible):
         findings.append("generic findings")
@@ -389,6 +393,22 @@ def assess_deck_content(html_text: str, *, amazon_presence: str = "") -> list[st
     if _unmatched_product_title(text):
         findings.append("unmatched product title")
     return findings
+
+
+def _shown_listing_lacks_image(html_text: str) -> bool:
+    """True when a shown listing has no real image URL.
+
+    The renderer records that fact as ``data-listing-image="missing"`` on
+    the Target card, the "Your listing today" panel, and any gallery tile.
+    The check does not depend on the fallback words, and it runs whether
+    or not a market export is attached. The old placeholder text and an
+    empty gallery tile still count.
+    """
+
+    text = html_text or ""
+    if _LISTING_IMAGE_MISSING_RE.search(text):
+        return True
+    return bool(_MISSING_IMAGE_RE.search(text))
 
 
 def _norm_title(value: str) -> str:

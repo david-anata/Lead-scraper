@@ -684,6 +684,17 @@ def _product_to_gallery_item(product: XrayProduct) -> dict[str, str]:
         "image_url": product.image_url,
         "meta": f"{product.revenue_label} revenue · {product.bsr_label} BSR",
     }
+def listing_image_marker(url: str) -> str:
+    """Record whether a shown listing has a real image URL.
+
+    The content gate reads this attribute. Fallback copy is not the signal.
+    """
+
+    cleaned = str(url or "").strip()
+    state = "present" if cleaned.startswith(("http://", "https://")) else "missing"
+    return f' data-listing-image="{state}"'
+
+
 def _render_gallery_card(item: dict[str, Any]) -> str:
     """PR36: emit `.gallery-item` / `.pic` / `.meta` markup so deck.css's
     1:1 aspect-ratio + `object-fit: contain` rules apply. The old
@@ -706,7 +717,7 @@ def _render_gallery_card(item: dict[str, Any]) -> str:
     subtitle = html.escape(str(item.get("subtitle", "")))
     meta = html.escape(str(item.get("meta", "")))
     return (
-        "<article class='gallery-item'>"
+        f"<article class='gallery-item'{listing_image_marker(image_url)}>"
         f"<div class='pic'>{media}</div>"
         "<div class='meta'>"
         f"<span class='n'{title_attr}>{title}</span>"
@@ -1047,7 +1058,7 @@ def render_visual_proof_panel(
     return (
         "<div class='visual-proof-panel'>"
         "<div class='visual-proof-grid'>"
-        "<figure class='visual-proof-card visual-proof-target'>"
+        f"<figure class='visual-proof-card visual-proof-target'{listing_image_marker(target_image)}>"
         f"<div class='visual-proof-thumb'>{_media(target_image)}</div>"
         "<figcaption>"
         f"<span class='eyebrow-subtle'>{'Launch product' if launch_mode else 'Your listing today'}</span>"

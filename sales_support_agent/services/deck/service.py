@@ -139,6 +139,7 @@ from sales_support_agent.services.deck.rendering import (  # noqa: F401
     _render_gallery_card,
     _render_help_badge,
     _render_hero_media,
+    listing_image_marker,
     _render_keyword_table,
     _render_metric_card,
     _render_niche_summary_row,
@@ -2257,7 +2258,7 @@ class DeckGenerationService:
             _target_meta_bits.append(html.escape(str(target.get("reviews"))))
         _exec_product_html = (
             f'<div class="exec-product">'
-            f'<div class="pic">'
+            f'<div class="pic"{listing_image_marker(_target_image_url)}>'
             f'<span class="label-tag">Target</span>'
             f'{_target_pic_inner}'
             f'</div>'

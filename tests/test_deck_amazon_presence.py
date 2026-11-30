@@ -373,6 +373,7 @@ def _hero(
         price=price,
         dimensions="",
         image_url="https://example.com/product.jpg",
+        image_supported=True,
         product_type=product_type,
         bsr=None,
         rating=None,
@@ -415,6 +416,7 @@ _SELLER_FIXTURES = (
             "review_count": 2200,
             "price": "$149.00",
             "image_count": 6,
+            "image_url": "https://m.media-amazon.com/images/I/xvive-u2.jpg",
         },),
     },
     {
@@ -430,6 +432,7 @@ _SELLER_FIXTURES = (
             "review_count": 86,
             "price": "$49.00",
             "image_count": 3,
+            "image_url": "https://m.media-amazon.com/images/I/elvy.jpg",
         },),
     },
     {
@@ -445,6 +448,7 @@ _SELLER_FIXTURES = (
             "review_count": 140,
             "price": "$32.00",
             "image_count": 5,
+            "image_url": "https://m.media-amazon.com/images/I/earth.jpg",
         },),
     },
     {
@@ -460,6 +464,7 @@ _SELLER_FIXTURES = (
             "review_count": 960,
             "price": "$18.00",
             "image_count": 8,
+            "image_url": "https://m.media-amazon.com/images/I/fwee.jpg",
         },),
     },
 )
@@ -604,6 +609,7 @@ class DeckAmazonStatusTests(unittest.TestCase):
                 "review_count": 12,
                 "price": "$149.00",
                 "image_count": 3,
+                "image_url": "https://m.media-amazon.com/images/I/xvive-u2.jpg",
             },
             {
                 "asin": "B0XVIVE002",
@@ -612,6 +618,7 @@ class DeckAmazonStatusTests(unittest.TestCase):
                 "review_count": 40,
                 "price": "$199.00",
                 "image_count": 4,
+                "image_url": "https://m.media-amazon.com/images/I/xvive-u4.jpg",
             },
         ))
         result, deck = self._generate(
@@ -645,6 +652,7 @@ class DeckAmazonStatusTests(unittest.TestCase):
                 "review_count": 1,
                 "price": "$18.00",
                 "image_count": 8,
+                "image_url": "https://m.media-amazon.com/images/I/fwee.jpg",
             },)),
             brand="fwee",
             title="fwee US | New and Innovative: The Future of Makeup",
@@ -668,6 +676,7 @@ class DeckAmazonStatusTests(unittest.TestCase):
                 "review_count": 140,
                 "price": "$32.00",
                 "image_count": 5,
+                "image_url": "https://m.media-amazon.com/images/I/earth.jpg",
             },)),
             brand="Earth Moon Magick",
             title="Tarot & Oracle decks",

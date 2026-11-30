@@ -106,6 +106,78 @@ class ImageTests(unittest.TestCase):
         self.assertIn("Your listing today", proof)
         self.assertIn("missing image", assess_deck_content("<div>No image available</div>"))
         self.assertIn("missing image", assess_deck_content("<article class='gallery-item'><div class='pic'>&nbsp;</div></article>"))
+        blank = render_visual_proof_panel(
+            target={"image_url": "", "title": EARTH["title"], "brand_name": "Earth Moon Magick", "asin": EARTH["asin"]},
+            best_seller=None,
+            cro_recommendations=[],
+            creative_recommendations=[],
+        )
+        self.assertIn('data-listing-image="missing"', blank)
+        self.assertNotIn("No image available", blank)
+        self.assertIn("missing image", assess_deck_content(blank))
+        empty_tile = _render_gallery_card({"image_url": "", "title": EARTH["title"]})
+        self.assertIn('data-listing-image="missing"', empty_tile)
+        self.assertIn("missing image", assess_deck_content(empty_tile))
+
+    def test_market_evidence_does_not_excuse_a_blank_listing_image(self) -> None:
+        from sqlalchemy import select
+
+        from sales_support_agent.models.database import create_session_factory, init_database, session_scope
+        from sales_support_agent.models.entities import AutomationRun
+        from sales_support_agent.services.deck.service import DeckGenerationService
+        from sales_support_agent.services.product_research import EnrichedHeroProduct
+        from tests.test_deck_generator import _FakeAmazonClient, _build_settings, _xray_csv
+
+        session_factory = create_session_factory("sqlite:///:memory:")
+        init_database(session_factory)
+        hero = EnrichedHeroProduct(
+            asin="B0TARGET01",
+            candidate_asin="B0TARGET01",
+            brand_name="OceanRx",
+            title="Ocean Rx Experience Pure Blue Spirulina",
+            source_url="",
+            description="Blue spirulina supplement positioned for energy and recovery.",
+            price="$29.99",
+            dimensions="4 x 2 x 2 in",
+            image_url="",
+            product_type="Spirulina Supplement",
+            bsr=5,
+            rating=4.6,
+            review_count=121,
+            identity_source="amazon",
+            market_metrics_source="amazon",
+            tags=(),
+            warnings=(),
+            image_supported=False,
+        )
+        csv = _xray_csv().decode("utf-8").replace("https://example.com/target.jpg", "")
+        with session_scope(session_factory) as session:
+            service = DeckGenerationService(_build_settings(), session, amazon_client=_FakeAmazonClient())
+            service.product_research.enrich_target_product = lambda _target: hero  # type: ignore[method-assign]
+            result = service.generate_deck(
+                competitor_xray_csv_bytes=csv.encode("utf-8"),
+                competitor_xray_filename="xray.csv",
+                target_product_input="B0TARGET01",
+                include_recommended_plan=True,
+                growth_plan_inputs={},
+            )
+        with session_scope(session_factory) as session:
+            run = session.execute(select(AutomationRun)).scalar_one()
+            summary = dict(run.summary_json or {})
+        html = str(summary.get("deck_html") or "")
+        self.assertTrue(result.market_evidence_sufficient)
+        self.assertEqual(result.evidence_status, "ready")
+        self.assertIn("missing image", result.content_gate_findings)
+        self.assertIn("Your listing today", html)
+        target_panel = html.split("visual-proof-card visual-proof-target", 1)[1].split("</figure>", 1)[0]
+        self.assertIn('data-listing-image="missing"', target_panel)
+        self.assertNotIn("<img", target_panel.lower())
+        self.assertIn('class="exec-product"', html)
+        self.assertIn('data-listing-image="missing"', html.split('class="exec-product"', 1)[1].split('class="exec-grid"', 1)[0])
+        self.assertIn(
+            "Content gate failed",
+            public_deck_block_reason(summary),
+        )
 
 
 class InternalNoteTests(unittest.TestCase):
