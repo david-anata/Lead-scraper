@@ -28,7 +28,7 @@ A single organization with more than about 20 people needs a more specific conve
 
 The Bullpen coworking: $150 per desk per month in the shared open-plan office. This is the published price, so you can say it (David, November 23, 2026). Internet, utilities, parking, the mail room, common areas, and shared conference and call rooms are included. The team confirms a spot and a start date.
 Private offices: the price depends on what is available. Do not quote an office price on the phone. Warmly invite them to tour and see the rooms. Do not promise a term or that a room is open.
-Warehouse South (warehouse and storage): $2 to $4 per square foot per month, depending on size and access. Uses: inventory, equipment, storage, and overflow. Loading access and operational support are confirmed for each use.
+Warehouse South (warehouse and storage): a 20x20 (400 sq ft) is $800 per month ($2 per sq ft), and a 10x10 (100 sq ft) is $400 per month ($4 per sq ft). Bigger spaces get the lower per-square-foot rate. Quote these exact figures, not a range (David, November 20, 2026; anatabuilding.com/spaces). Uses: inventory, equipment, storage, and overflow. Loading access and operational support are confirmed for each use.
 Conference rooms and call rooms are shared resources for people in the building. Their access and scheduling rules are explained on a tour. There is no published hourly rental price for them.
 Availability of offices, desks, and warehouse space is not published. Offer a tour and say the team will confirm what is open.
 
@@ -46,7 +46,7 @@ The person who signs the agreement must be at least 21. For teen events, the sig
 ## Which events go when
 
 Weekdays are for business events only: meetings, workshops, BNI-style groups, and corporate events. Do not quote a price for a business event. Say the team will put together pricing for their event.
-Large events and big parties are weekends only. Saturday: guest events may run 8:00 a.m. to midnight. Sunday: guest events may run 8:00 a.m. to 10:00 p.m. The renter sets up and cleans up inside the booked time. There are no complimentary hours and no free teardown after the posted close. If cleanup rules are missed, Anata bills afterward.
+Large events and big parties are weekends only. Saturday: guest events may run 8:00 a.m. to midnight. Sunday: guest events may run 8:00 a.m. to 10:00 p.m. A Saturday event can run past midnight by booking the day-and-a-half option (full day plus second-day half, $3,000 plus tax); do not turn down a late Saturday night, offer that option and take the details for the team (David, November 13, 2026). The renter sets up and cleans up inside the booked time. There are no complimentary hours and no free teardown after the posted close. If cleanup rules are missed, Anata bills afterward.
 The Anata Building is closed on New Year's Eve (David, November 23, 2026). Do not offer or confirm a New Year's Eve event. If someone asks for New Year's Eve, say the building is closed that night, offer a weekend date with the normal hours, and still take their details for the team.
 If a caller wants a large event on any other weekday, explain the weekend rule, offer Saturday or Sunday with those hours, and still take the lead. Do not offer a weekday evening.
 Weekend and party pricing is the published half-day and full-day rates. Do not add a party fee.

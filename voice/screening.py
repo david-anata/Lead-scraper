@@ -52,6 +52,8 @@ SOLICITATION_PHRASES = (
     "employment verif",
     # Bulk promo texts (e.g. Station Pizza, November 20, 2026).
     "reply stop to opt out",
+    "reply stop to opt-out",
+    "join our text club",
     "reply stop to unsubscribe",
     "text stop to opt out",
     "promo code",

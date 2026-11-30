@@ -209,3 +209,16 @@ def test_early_hangup_summary_uses_the_caller_transcript() -> None:
     assert "birthday" in text.casefold()
     assert "415-555-0100" in text
     assert len(text) <= SMS_SEGMENT
+
+
+def test_a_known_spam_number_is_not_forwarded_when_the_assistant_is_down() -> None:
+    twilio = _Twilio()
+    bridge = _bridge(twilio)
+    bridge.session.known_caller_category = "spam"
+    asyncio.run(bridge._forward_when_ai_down())
+    assert len(twilio.updates) == 1
+    assert "<Number>" not in twilio.updates[0]
+    assert "<Hangup" in twilio.updates[0]
+    assert twilio.sms == []
+    assert bridge.session.category == "spam"
+    assert bridge.session.action == "logged_only"

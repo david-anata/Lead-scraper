@@ -42,8 +42,9 @@ RENTAL_RATES = {
 # anatabuilding.com/spaces. Private offices are quoted on the tour.
 WORKSPACE_RATES = {
     "bullpen_desk_from_usd_per_month": 150,
-    "warehouse_usd_per_sq_ft_low": 2,
-    "warehouse_usd_per_sq_ft_high": 4,
+    # anatabuilding.com/spaces; exact figures, not a range (David, November 20, 2026).
+    "warehouse_20x20_400_sq_ft_usd_per_month": 800,
+    "warehouse_10x10_100_sq_ft_usd_per_month": 400,
 }
 
 # anatainc.com/trial and /platform/anata-intelligence. Software only.
@@ -113,7 +114,9 @@ def published_rates() -> dict[str, object]:
         "setup": (
             "Events are self-serve. The renter sets up and cleans up inside the booked time. "
             "There are no complimentary hours and no free teardown after the posted close: "
-            "Saturday midnight, Sunday 10:00 p.m. If cleanup rules are missed, Anata bills afterward."
+            "Saturday midnight, Sunday 10:00 p.m. If cleanup rules are missed, Anata bills afterward. "
+            "A Saturday event that needs to run past midnight books the day-and-a-half option "
+            "(full day plus second-day half, $3,000 plus tax); the team confirms it."
         ),
     }
 
@@ -184,7 +187,9 @@ def building_facts() -> dict[str, object]:
                 "Warmly invite them to tour."
             ),
             "warehouse": (
-                "Warehouse South: $2 to $4 per square foot per month, depending on size and access."
+                "Warehouse South: a 20x20 (400 sq ft) is $800 per month ($2 per sq ft). A 10x10 "
+                "(100 sq ft) is $400 per month ($4 per sq ft). Bigger spaces get the lower "
+                "per-square-foot rate. Quote these exact figures, not a range."
             ),
             "visitor_hours": "Front desk and visitor hours are 9:00 a.m. to 4:00 p.m.",
             "availability": "No office, desk, or warehouse availability is published. Offer a tour and say the team will confirm.",

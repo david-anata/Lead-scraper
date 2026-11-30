@@ -49,13 +49,13 @@ def test_knowledge_file_contains_the_published_rental_rates_and_no_extras() -> N
     assert KNOWLEDGE_PATH.is_file()
     for amount in (1500, 2000, 3000, 3500, 1000, 250, 400, 550, 75, 125, 150):
         assert f"${amount:,}" in text
-    assert _dollars(text) == {1500, 2000, 1000, 3000, 3500, 250, 400, 550, 75, 125, 150, 2, 4}
+    assert _dollars(text) == {1500, 2000, 1000, 3000, 3500, 250, 400, 550, 75, 125, 150, 2, 4, 800}
     assert "1657 N. State Street" in text
     assert "5:00 p.m. to 11:00 p.m." not in text
     assert "8:00 a.m. to midnight" in text
     assert "8:00 a.m. to 10:00 p.m." in text
     assert "9:00 a.m. to 4:00 p.m." in text
-    assert "$2 to $4 per square foot per month" in text
+    assert "a 20x20 (400 sq ft) is $800 per month" in text
     assert "do not take trash out" in text
     assert "BNI" in text
     assert "$175" not in text
@@ -318,3 +318,15 @@ def test_outbound_audio_is_framed_for_twilio() -> None:
     frames = mulaw_frames(base64.b64encode(raw).decode("ascii"))
     assert len(frames) == 2
     assert base64.b64decode(frames[0]) == b"\xff" * 160
+
+
+def test_warehouse_is_quoted_exactly_and_late_saturday_has_an_option() -> None:
+    from voice.knowledge import building_facts, load_knowledge_text, published_rates
+    from voice.screening import looks_like_solicitation
+
+    warehouse = building_facts()["workspace"]["warehouse"]
+    assert "$800" in warehouse and "$400" in warehouse
+    assert "$2 to $4" not in load_knowledge_text()
+    assert "day-and-a-half" in published_rates()["setup"]
+    assert looks_like_solicitation("We do FREE site previews. Reply STOP to opt-out")
+    assert looks_like_solicitation("Join our text club! Reply Y for 20% OFF")

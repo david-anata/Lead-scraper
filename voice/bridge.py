@@ -387,6 +387,17 @@ class CallBridge:
     async def _forward_when_ai_down(self) -> None:
         """The realtime session did not start. Ring David, then take a recording if he misses."""
 
+        if self.session.known_caller_category == "spam":
+            # A number tagged spam never rings David, even when the assistant is down.
+            self.session.ai_fallback = True
+            self.session.category = "spam"
+            self.session.action = "logged_only"
+            if not self.session.reason:
+                self.session.reason = "The assistant was unavailable"
+            from voice.twiml import goodbye_twiml
+
+            await asyncio.to_thread(self.twilio.update_call, self.session.call_sid, goodbye_twiml())
+            return
         self.session.ai_fallback = True
         self.session.asked_for_david = True
         self.session.callback_needed = True
