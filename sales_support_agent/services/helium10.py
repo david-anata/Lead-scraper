@@ -45,6 +45,7 @@ class XrayProduct:
     # totals count it once per parent instead of once per child.
     revenue_is_parent_fallback: bool = False
     units_is_parent_fallback: bool = False
+    parent_asin: str = ""
 
 
 @dataclass(frozen=True)
@@ -274,6 +275,12 @@ def parse_xray_csv(content: bytes) -> Helium10XrayReport:
         # $45,753.31 parent vs $4,002.64 ASIN).
         revenue_is_parent_fallback = asin_revenue is None and parent_revenue is not None
         units_is_parent_fallback = asin_units is None and parent_units is not None
+        parent_asin = ""
+        for _parent_header in ("parent asin", "variation parent asin"):
+            if _parent_header in headers:
+                parent_asin = _extract_asin(row.get(headers[_parent_header], "")) or ""
+                if parent_asin:
+                    break
         revenue = asin_revenue if asin_revenue is not None else parent_revenue
         units = asin_units if asin_units is not None else parent_units
         products.append(
@@ -309,6 +316,7 @@ def parse_xray_csv(content: bytes) -> Helium10XrayReport:
                 parent_units=parent_units,
                 revenue_is_parent_fallback=revenue_is_parent_fallback,
                 units_is_parent_fallback=units_is_parent_fallback,
+                parent_asin=parent_asin,
             )
         )
 
@@ -759,18 +767,23 @@ _FIELD_SPEC: dict[str, tuple[str, str, str]] = {
 
 
 def _parent_count_key(product: Any) -> tuple[Any, ...] | None:
-    """Identity of a parent group. None when the row has no parent figure."""
+    """Identity of a parent group. Brand is not part of the key.
 
-    brand = str(getattr(product, "brand", "") or "").strip().lower()
-    if not brand:
-        return None
+    A parent ASIN groups every child, including a blank Brand cell. When the
+    export has no parent ASIN, the shared parent units and revenue are the
+    identity. None when the row has no parent at all.
+    """
+
+    parent_asin = str(getattr(product, "parent_asin", "") or "").strip().upper()
+    if parent_asin:
+        return ("asin", parent_asin)
     parent_units = getattr(product, "parent_units", None)
     parent_revenue = getattr(product, "parent_revenue", None)
     units_key = int(round(float(parent_units))) if parent_units and float(parent_units) > 0 else None
     revenue_key = int(round(float(parent_revenue))) if parent_revenue and float(parent_revenue) > 0 else None
     if units_key is None and revenue_key is None:
         return None
-    return (brand, units_key, revenue_key)
+    return ("figures", units_key, revenue_key)
 
 
 def group_amount(children: Iterable[Any], field: str) -> float:
@@ -805,6 +818,29 @@ def group_amount(children: Iterable[Any], field: str) -> float:
     if parent_figure is not None:
         return parent_figure
     return sum(float(getattr(row, value_attr, 0) or 0) for row in rows if _genuine(row))
+
+
+def brand_totals(products: Iterable[Any], field: str) -> dict[str, float]:
+    """Add each parent group's amount once, then file it under one brand.
+
+    A blank brand is Unbranded. Siblings that share a parent contribute that
+    group amount a single time, even when every sibling's brand cell is empty.
+    """
+
+    value_attr = _FIELD_SPEC[field][0]
+    groups, solos = _parent_groups(products)
+    totals: dict[str, float] = {}
+
+    def _add(product: Any, amount: float) -> None:
+        brand = str(getattr(product, "brand", "") or "").strip() or "Unbranded"
+        totals[brand] = totals.get(brand, 0.0) + amount
+
+    for group in groups:
+        named = next((row for row in group if str(getattr(row, "brand", "") or "").strip()), group[0])
+        _add(named, group_amount(group, field))
+    for product in solos:
+        _add(product, float(getattr(product, value_attr, 0) or 0))
+    return totals
 
 
 def total_for_field(products: Iterable[Any], field: str) -> float:

@@ -303,9 +303,10 @@ def _session_views(products: list[Any]) -> list[Any]:
             SimpleNamespace(
                 asin=getattr(product, "asin", ""),
                 brand=getattr(product, "brand", ""),
+                parent_asin=getattr(product, "parent_asin", ""),
                 parent_units=getattr(product, "parent_units", None),
                 parent_revenue=getattr(product, "parent_revenue", None),
-                sessions=0 if fallback else own,
+                sessions=own,
                 sessions_is_parent_fallback=fallback,
                 parent_sessions=parent_sessions,
             )
@@ -319,12 +320,10 @@ def _aggregate_brands(products: list[Any]) -> list[dict[str, Any]]:
     revenue_label, best_bsr, image_url, top_title."""
     by_brand: dict[str, dict[str, Any]] = {}
     from sales_support_agent.services.deck.intelligence_v2 import asin_listings
-    from sales_support_agent.services.helium10 import total_for_field
+    from sales_support_agent.services.helium10 import brand_totals
 
-    members_by_brand: dict[str, list[Any]] = {}
     for product in asin_listings(products):
         brand_key = (getattr(product, "brand", "") or "Unbranded").strip() or "Unbranded"
-        members_by_brand.setdefault(brand_key, []).append(product)
         revenue = float(getattr(product, "revenue", 0.0) or 0.0)
         bsr = getattr(product, "bsr", None)
         bucket = by_brand.setdefault(
@@ -354,10 +353,12 @@ def _aggregate_brands(products: list[Any]) -> list[dict[str, Any]]:
             bucket["top_revenue"] = revenue
             bucket["image_url"] = getattr(product, "image_url", "") or ""
             bucket["top_title"] = getattr(product, "title", "") or ""
-    for brand_key, members in members_by_brand.items():
-        bucket = by_brand[brand_key]
-        bucket["total_revenue"] = total_for_field(members, "revenue")
-        bucket["estimated_sessions"] = int(round(total_for_field(_session_views(members), "sessions")))
+    listed = asin_listings(products)
+    revenue_by_brand = brand_totals(listed, "revenue")
+    sessions_by_brand = brand_totals(_session_views(listed), "sessions")
+    for brand_key, bucket in by_brand.items():
+        bucket["total_revenue"] = revenue_by_brand.get(brand_key, 0.0)
+        bucket["estimated_sessions"] = int(round(sessions_by_brand.get(brand_key, 0.0)))
     return sorted(by_brand.values(), key=lambda r: r["total_revenue"], reverse=True)
 
 

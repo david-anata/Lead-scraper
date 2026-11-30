@@ -1561,6 +1561,31 @@ class DeckRoutingTests(unittest.TestCase):
         self.assertEqual(grouped["estimated_sessions"], _estimated_sessions(children[0]))
         self.assertEqual(grouped["estimated_sessions"], int(round(100 / 0.15)))
 
+        def _unbranded(asin: str) -> SimpleNamespace:
+            return SimpleNamespace(
+                asin=asin,
+                brand="",
+                parent_asin="B0PARENT01",
+                revenue=2500.0,
+                price=25.0,
+                units_sold=100.0,
+                parent_revenue=2500.0,
+                parent_units=100.0,
+                revenue_is_parent_fallback=True,
+                units_is_parent_fallback=True,
+                bsr=None,
+                image_url="",
+                title="Unbranded child",
+            )
+
+        one = _unbranded("B0NONE0001")
+        unbranded = _aggregate_brands([one])[0]
+        self.assertEqual(unbranded["brand"], "Unbranded")
+        self.assertEqual(unbranded["estimated_sessions"], _estimated_sessions(one))
+        self.assertEqual(unbranded["estimated_sessions"], 667)
+        pair = _aggregate_brands([_unbranded("B0NONE0001"), _unbranded("B0NONE0002")])[0]
+        self.assertEqual(pair["estimated_sessions"], 667)
+
     def test_competitor_table_dedupes_by_parent_brand_and_units(self) -> None:
         """PR43: competitor Xrays often include the same parent SKU multiple
         times (one row per variant child). After the parser switch to Parent
