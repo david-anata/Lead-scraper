@@ -1421,6 +1421,59 @@ class DeckRoutingTests(unittest.TestCase):
         self.assertEqual(report.products[0].parent_units, 5886.0)
         self.assertEqual(report.products[0].parent_revenue, 191533.0)
 
+    def test_sponsored_row_does_not_overwrite_organic_metrics_during_merge(self) -> None:
+        from sales_support_agent.services.helium10 import parse_xray_csv, parse_xray_csvs
+
+        header = (
+            "Product Details,ASIN,URL,Image URL,Brand,Price  $,"
+            "ASIN Revenue,ASIN Sales,BSR,Ratings,Review Count\n"
+        )
+        organic = (
+            "Organic Lock,B0ORG25001,https://www.amazon.com/dp/B0ORG25001,"
+            "https://example.com/a.jpg,Acme,25,2500,20,100,4.2,10\n"
+        )
+        sponsored = (
+            "($) Organic Lock Sponsored Placement,B0ORG25001,https://www.amazon.com/dp/B0ORG25001,"
+            "https://example.com/a.jpg,Acme,25,9000,80,100,4.2,10\n"
+        )
+        single = parse_xray_csv((header + organic + sponsored).encode())
+        merged = parse_xray_csvs([(header + sponsored).encode(), (header + organic).encode()])
+        self.assertEqual(single.total_revenue, 2500)
+        self.assertEqual(merged.total_revenue, 2500)
+        self.assertEqual(merged.products[0].revenue, 2500)
+        self.assertFalse(merged.products[0].title.startswith("($)"))
+        self.assertIn("Organic Lock", merged.products[0].title)
+        self.assertNotIn("Sponsored", merged.products[0].title)
+
+    def test_parent_fallback_is_counted_once_and_genuine_asin_amounts_still_sum(self) -> None:
+        from sales_support_agent.services.helium10 import parse_xray_csv
+
+        header = (
+            "Product Details,ASIN,URL,Image URL,Brand,Price  $,"
+            "Parent Level Sales,ASIN Sales,Parent Level Revenue,ASIN Revenue,"
+            "BSR,Ratings,Review Count\n"
+        )
+        blank_children = (
+            "Child A,B0BLANK001,https://www.amazon.com/dp/B0BLANK001,https://example.com/a.jpg,"
+            "Acme,10,100,,2500,,1000,4.0,5\n"
+            "Child B,B0BLANK002,https://www.amazon.com/dp/B0BLANK002,https://example.com/b.jpg,"
+            "Acme,10,100,,2500,,1100,4.0,6\n"
+        )
+        blank = parse_xray_csv((header + blank_children).encode())
+        self.assertEqual(blank.search_results_count, 2)
+        self.assertEqual(blank.total_revenue, 2500)
+        self.assertEqual(blank.total_units_sold, 100)
+
+        mixed = (
+            "Child A,B0MIXED001,https://www.amazon.com/dp/B0MIXED001,https://example.com/a.jpg,"
+            "Acme,10,100,10,2500,400,1000,4.0,5\n"
+            "Child B,B0MIXED002,https://www.amazon.com/dp/B0MIXED002,https://example.com/b.jpg,"
+            "Acme,10,100,,2500,,1100,4.0,6\n"
+        )
+        mixed_report = parse_xray_csv((header + mixed).encode())
+        self.assertEqual(mixed_report.total_revenue, 2900)
+        self.assertEqual(mixed_report.total_units_sold, 110)
+
         # Legacy Xray with no Parent Level columns → falls back to ASIN.
         legacy_format = (
             b'Product Details,ASIN,URL,Image URL,Brand,Price  $,'

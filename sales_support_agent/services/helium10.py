@@ -7,7 +7,7 @@ import io
 import math
 import re
 from dataclasses import dataclass
-from typing import Iterable
+from typing import Any, Iterable
 
 
 @dataclass(frozen=True)
@@ -40,6 +40,11 @@ class XrayProduct:
     # every child and is often larger than that ASIN's own sales.
     parent_revenue: float | None = None
     parent_units: float | None = None
+    # True when revenue/units were copied from the parent columns because the
+    # ASIN cell was blank. That parent figure is identical on every child, so
+    # totals count it once per parent instead of once per child.
+    revenue_is_parent_fallback: bool = False
+    units_is_parent_fallback: bool = False
 
 
 @dataclass(frozen=True)
@@ -267,6 +272,8 @@ def parse_xray_csv(content: bytes) -> Helium10XrayReport:
         # Revenue is the same number on every size variant and, on run
         # 3894, was several times the ASIN's own revenue (Kohree
         # $45,753.31 parent vs $4,002.64 ASIN).
+        revenue_is_parent_fallback = asin_revenue is None and parent_revenue is not None
+        units_is_parent_fallback = asin_units is None and parent_units is not None
         revenue = asin_revenue if asin_revenue is not None else parent_revenue
         units = asin_units if asin_units is not None else parent_units
         products.append(
@@ -300,6 +307,8 @@ def parse_xray_csv(content: bytes) -> Helium10XrayReport:
                 weight=_clean_text(row.get(headers.get("weight", ""), "")),
                 parent_revenue=parent_revenue,
                 parent_units=parent_units,
+                revenue_is_parent_fallback=revenue_is_parent_fallback,
+                units_is_parent_fallback=units_is_parent_fallback,
             )
         )
 
@@ -317,11 +326,11 @@ def parse_xray_csv(content: bytes) -> Helium10XrayReport:
             "whose only Xray row was a sponsored placement, so the product stayed in the organic set."
         )
 
-    # Totals sum each ASIN once. Parent-level figures stay on the product
-    # so size variants can be merged for display without being counted as
-    # the parent's revenue over and over.
-    total_revenue = sum(product.revenue or 0.0 for product in products)
-    total_units = sum(product.units_sold or 0.0 for product in products)
+    # Genuine ASIN amounts add across children. A parent figure used only
+    # because the ASIN cell was blank is the same number on every child, so
+    # it is counted once per parent.
+    total_revenue = counted_metric(products, field="revenue", fallback_flag="revenue_is_parent_fallback")
+    total_units = counted_metric(products, field="units_sold", fallback_flag="units_is_parent_fallback")
     distinct_brand_count = len({(p.brand or "").strip().lower() for p in products if (p.brand or "").strip()})
     prices = [product.price for product in products if product.price is not None]
     bsrs = [product.bsr for product in products if product.bsr is not None]
@@ -674,7 +683,8 @@ def _merge_xray_csvs(contents: list[bytes]) -> bytes:
                 continue
             normalized_row = {header: _clean_text(row.get(header, "")) for header in header_order}
             existing = merged_rows.get(key)
-            merged_rows[key] = _prefer_richer_row(existing, normalized_row)
+            # Sponsored vs organic is decided on each row before the fields merge.
+            merged_rows[key] = _merge_xray_rows(existing, normalized_row)
 
     return _rows_to_csv_bytes(header_order, list(merged_rows.values()))
 
@@ -704,6 +714,74 @@ def _merge_keyword_csvs(contents: list[bytes]) -> bytes | None:
             merged_rows[key] = _prefer_richer_row(existing, normalized_row)
 
     return _rows_to_csv_bytes(header_order, list(merged_rows.values()))
+
+
+def _row_title(row: dict[str, str]) -> str:
+    for header, value in row.items():
+        if str(header or "").strip().lower() == "product details":
+            return _clean_text(value)
+    return ""
+
+
+def _merge_xray_rows(existing: dict[str, str] | None, candidate: dict[str, str]) -> dict[str, str]:
+    """Merge two Xray rows for one ASIN without letting a sponsored placement win.
+
+    Organic vs sponsored is decided from each row's own title before any
+    field is combined. A sponsored row may fill a blank organic cell. It
+    never replaces an organic title or an organic number.
+    """
+
+    if existing is None:
+        return candidate
+    existing_organic = not _is_sponsored_title(_row_title(existing))
+    candidate_organic = not _is_sponsored_title(_row_title(candidate))
+    if existing_organic and not candidate_organic:
+        return _fill_blank_fields(existing, candidate)
+    if candidate_organic and not existing_organic:
+        return _fill_blank_fields(candidate, existing)
+    return _prefer_richer_row(existing, candidate)
+
+
+def _fill_blank_fields(primary: dict[str, str], secondary: dict[str, str]) -> dict[str, str]:
+    merged: dict[str, str] = {}
+    for header in list(dict.fromkeys([*primary.keys(), *secondary.keys()])):
+        current = _clean_text(primary.get(header, ""))
+        incoming = _clean_text(secondary.get(header, ""))
+        merged[header] = current or incoming
+    return merged
+
+
+def _parent_count_key(product: Any) -> tuple[Any, ...] | None:
+    brand = str(getattr(product, "brand", "") or "").strip().lower()
+    parent_units = getattr(product, "parent_units", None)
+    parent_revenue = getattr(product, "parent_revenue", None)
+    if not brand or not parent_units or not parent_revenue:
+        return None
+    if float(parent_units) <= 0 or float(parent_revenue) <= 0:
+        return None
+    return (brand, int(round(float(parent_units))), int(round(float(parent_revenue))))
+
+
+def counted_metric(products: Iterable[Any], *, field: str, fallback_flag: str) -> float:
+    """Sum a metric, counting a repeated parent fallback once per parent."""
+
+    total = 0.0
+    seen_parents: set[tuple[Any, ...]] = set()
+    seen_asins: set[str] = set()
+    for product in products:
+        asin = str(getattr(product, "asin", "") or "").strip().upper()
+        if asin and asin in seen_asins:
+            continue
+        if asin:
+            seen_asins.add(asin)
+        amount = float(getattr(product, field, 0) or 0)
+        if getattr(product, fallback_flag, False):
+            key = _parent_count_key(product) or ("asin", asin or id(product))
+            if key in seen_parents:
+                continue
+            seen_parents.add(key)
+        total += amount
+    return total
 
 
 def _prefer_richer_row(existing: dict[str, str] | None, candidate: dict[str, str]) -> dict[str, str]:

@@ -278,12 +278,28 @@ def _aggregate_brands(products: list[Any]) -> list[dict[str, Any]]:
     revenue_label, best_bsr, image_url, top_title."""
     by_brand: dict[str, dict[str, Any]] = {}
     from sales_support_agent.services.deck.intelligence_v2 import asin_listings
+    from sales_support_agent.services.helium10 import _parent_count_key
 
-    # Brand totals add every child ASIN. Display collapse is a separate step
-    # and must not drop a variant's revenue from the brand share.
+    # Brand totals add every genuine ASIN amount. A parent figure copied onto
+    # children because their ASIN cells were blank is counted once.
+    seen_parent_revenue: set[tuple[Any, ...]] = set()
+    seen_parent_units: set[tuple[Any, ...]] = set()
     for product in asin_listings(products):
         brand_key = (getattr(product, "brand", "") or "Unbranded").strip() or "Unbranded"
-        revenue = getattr(product, "revenue", 0.0) or 0.0
+        revenue = float(getattr(product, "revenue", 0.0) or 0.0)
+        if getattr(product, "revenue_is_parent_fallback", False):
+            key = _parent_count_key(product)
+            if key is not None and key in seen_parent_revenue:
+                revenue = 0.0
+            elif key is not None:
+                seen_parent_revenue.add(key)
+        count_units = True
+        if getattr(product, "units_is_parent_fallback", False):
+            unit_key = _parent_count_key(product)
+            if unit_key is not None and unit_key in seen_parent_units:
+                count_units = False
+            elif unit_key is not None:
+                seen_parent_units.add(unit_key)
         bsr = getattr(product, "bsr", None)
         bucket = by_brand.setdefault(
             brand_key,
@@ -306,7 +322,7 @@ def _aggregate_brands(products: list[Any]) -> list[dict[str, Any]]:
         if price is not None and price > 0:
             bucket["price_total"] += price
             bucket["price_count"] += 1
-        sessions = _estimated_sessions(product)
+        sessions = _estimated_sessions(product) if count_units else None
         if sessions is not None:
             bucket["estimated_sessions"] += sessions
         if bsr is not None and (bucket["best_bsr"] is None or bsr < bucket["best_bsr"]):

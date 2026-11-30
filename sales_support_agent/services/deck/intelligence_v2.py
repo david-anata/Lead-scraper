@@ -235,8 +235,10 @@ class BrandShare:
 
 
 def brand_shares(products: list[Any]) -> list[BrandShare]:
+    from sales_support_agent.services.helium10 import counted_metric
+
     listings = asin_listings(products)
-    total = sum(float(getattr(p, "revenue", 0) or 0) for p in listings)
+    total = counted_metric(listings, field="revenue", fallback_flag="revenue_is_parent_fallback")
     buckets: dict[str, list[Any]] = {}
     labels: dict[str, str] = {}
     for product in listings:
@@ -247,7 +249,7 @@ def brand_shares(products: list[Any]) -> list[BrandShare]:
         labels.setdefault(name.lower(), name)
     rows = []
     for key, items in buckets.items():
-        revenue = sum(float(getattr(p, "revenue", 0) or 0) for p in items)
+        revenue = counted_metric(items, field="revenue", fallback_flag="revenue_is_parent_fallback")
         rows.append(BrandShare(labels[key], len(items), revenue, share_pct(revenue, total)))
     rows.sort(key=lambda row: row.revenue, reverse=True)
     return rows
