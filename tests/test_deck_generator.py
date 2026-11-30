@@ -1586,6 +1586,46 @@ class DeckRoutingTests(unittest.TestCase):
         pair = _aggregate_brands([_unbranded("B0NONE0001"), _unbranded("B0NONE0002")])[0]
         self.assertEqual(pair["estimated_sessions"], 667)
 
+    def test_figure_groups_keep_known_brands_and_parent_asin_stays_shared(self) -> None:
+        from types import SimpleNamespace
+
+        from sales_support_agent.services.deck.intelligence_v2 import unique_listings
+        from sales_support_agent.services.helium10 import brand_totals, total_for_field
+
+        def _row(asin: str, brand: str, *, parent_asin: str = "") -> SimpleNamespace:
+            return SimpleNamespace(
+                asin=asin,
+                brand=brand,
+                parent_asin=parent_asin,
+                revenue=2500.0,
+                units_sold=100.0,
+                parent_revenue=2500.0,
+                parent_units=100.0,
+                revenue_is_parent_fallback=True,
+                units_is_parent_fallback=True,
+            )
+
+        separate = [_row("B0ACME0001", "Acme"), _row("B0OTHER001", "Other")]
+        self.assertEqual(total_for_field(separate, "units"), 200)
+        self.assertEqual(total_for_field(separate, "revenue"), 5000)
+        self.assertEqual(brand_totals(separate, "revenue"), {"Acme": 2500.0, "Other": 2500.0})
+        shown = unique_listings(separate)
+        self.assertEqual({row.asin for row in shown}, {"B0ACME0001", "B0OTHER001"})
+
+        blank_pair = [_row("B0BLANK101", ""), _row("B0BLANK102", "Unbranded")]
+        self.assertEqual(total_for_field(blank_pair, "units"), 100)
+        self.assertEqual(total_for_field(blank_pair, "revenue"), 2500)
+        self.assertEqual(len(unique_listings(blank_pair)), 1)
+
+        shared = [
+            _row("B0SHARE001", "", parent_asin="B0PARENT01"),
+            _row("B0SHARE002", "Acme", parent_asin="B0PARENT01"),
+        ]
+        self.assertEqual(total_for_field(shared, "units"), 100)
+        self.assertEqual(total_for_field(shared, "revenue"), 2500)
+        self.assertEqual(brand_totals(shared, "revenue"), {"Acme": 2500.0})
+        self.assertEqual(len(unique_listings(shared)), 1)
+
     def test_competitor_table_dedupes_by_parent_brand_and_units(self) -> None:
         """PR43: competitor Xrays often include the same parent SKU multiple
         times (one row per variant child). After the parser switch to Parent

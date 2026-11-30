@@ -766,12 +766,25 @@ _FIELD_SPEC: dict[str, tuple[str, str, str]] = {
 }
 
 
-def _parent_count_key(product: Any) -> tuple[Any, ...] | None:
-    """Identity of a parent group. Brand is not part of the key.
+def _figure_brand_token(product: Any) -> str:
+    """Brand identity used only when a parent group is inferred from figures.
 
-    A parent ASIN groups every child, including a blank Brand cell. When the
-    export has no parent ASIN, the shared parent units and revenue are the
-    identity. None when the row has no parent at all.
+    A known brand stays distinct. A blank cell and the literal Unbranded
+    label share one token, so those rows can still group with each other.
+    """
+
+    brand = str(getattr(product, "brand", "") or "").strip().casefold()
+    if brand in {"", "unbranded"}:
+        return ""
+    return brand
+
+
+def _parent_count_key(product: Any) -> tuple[Any, ...] | None:
+    """Identity of a parent group.
+
+    An explicit parent ASIN groups every child, including a blank brand.
+    Without one, parent units and revenue identify the group and a known
+    brand stays in the key. None when the row has no parent at all.
     """
 
     parent_asin = str(getattr(product, "parent_asin", "") or "").strip().upper()
@@ -783,7 +796,7 @@ def _parent_count_key(product: Any) -> tuple[Any, ...] | None:
     revenue_key = int(round(float(parent_revenue))) if parent_revenue and float(parent_revenue) > 0 else None
     if units_key is None and revenue_key is None:
         return None
-    return ("figures", units_key, revenue_key)
+    return ("figures", _figure_brand_token(product), units_key, revenue_key)
 
 
 def group_amount(children: Iterable[Any], field: str) -> float:
