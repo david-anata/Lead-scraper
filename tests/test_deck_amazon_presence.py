@@ -21,6 +21,7 @@ from sales_support_agent.services.deck.amazon_presence import (
     asserts_amazon_absence,
     listing_plan_text,
     lookup_brand_on_amazon,
+    presence_warnings,
 )
 from sales_support_agent.services.deck.calendar import next_follow_up_date, us_federal_holidays
 from sales_support_agent.services.deck.formatting import (
@@ -51,6 +52,7 @@ class _SearchClient:
         self.payload = payload
         self.product = product or {}
         self.searches: list[str] = []
+        self.fetched: list[str] = []
 
     def search(self, term, page=1, amazon_domain=None):
         del page, amazon_domain
@@ -60,7 +62,8 @@ class _SearchClient:
         return self.payload
 
     def get_product(self, asin, amazon_domain=None):
-        del asin, amazon_domain
+        del amazon_domain
+        self.fetched.append(asin)
         return self.product
 
 
@@ -135,6 +138,7 @@ class _IChooseClient:
                     "asin": "B0DY5F6862",
                     "title": "IChoose Daily",
                     "brand": "IChoose",
+                    "categories": ["Vitamins & Dietary Supplements"],
                     "rating": 4.2,
                     "ratings_total": 10,
                     "price": {"raw": "$18.00"},
@@ -144,6 +148,7 @@ class _IChooseClient:
                     "asin": "B0GJVKZJH4",
                     "title": "IChoose Weekly Pack",
                     "brand": {"name": "ICHOOSE"},
+                    "categories": ["Vitamins & Dietary Supplements"],
                     "rating": 4.4,
                     "ratings_total": 40,
                     "price": {"value": 28},
@@ -152,6 +157,7 @@ class _IChooseClient:
                     "asin": "B0DYBLDF1F",
                     "title": "IChoose Travel Kit",
                     "brand": "I Choose",
+                    "categories": ["Vitamins & Dietary Supplements"],
                     "rating": 4.1,
                     "ratings_total": 12,
                     "price": {"raw": "$16.00"},
@@ -199,7 +205,12 @@ class _IChooseClient:
 class AmazonLookupTests(unittest.TestCase):
     def test_ichoose_global_matches_the_short_brand_field(self) -> None:
         client = _IChooseClient()
-        found = lookup_brand_on_amazon("IChoose Global", domain="ichooseglobal.com", client=client)
+        found = lookup_brand_on_amazon(
+            "IChoose Global",
+            domain="ichooseglobal.com",
+            client=client,
+            category_terms=["vitamins"],
+        )
         self.assertEqual(found.status, PRESENT, found.detail)
         self.assertIn("ichoose", client.searches)
         self.assertEqual(
@@ -217,7 +228,12 @@ class AmazonLookupTests(unittest.TestCase):
 
     def test_concatenated_domain_still_matches_ichoose_brand_field(self) -> None:
         client = _IChooseClient(only_domain=True)
-        found = lookup_brand_on_amazon("IChoose Global", domain="ichooseglobal.com", client=client)
+        found = lookup_brand_on_amazon(
+            "IChoose Global",
+            domain="ichooseglobal.com",
+            client=client,
+            category_terms=["vitamins"],
+        )
         self.assertEqual(found.status, PRESENT, found.detail)
         self.assertIn("B0DY5F6862", [item["asin"] for item in found.listings])
 
@@ -256,10 +272,18 @@ class AmazonLookupTests(unittest.TestCase):
             "brand_store": {"title": "fwee", "link": "https://www.amazon.com/stores/fwee/page/ABC"},
         })
         found = lookup_brand_on_amazon("fwee", domain="https://benow.co.kr", client=client)
-        self.assertEqual(found.status, PRESENT)
-        self.assertEqual(found.source, "brand_store")
+        self.assertEqual(found.status, ABSENT)
+        self.assertEqual(found.listings, ())
         self.assertEqual(client.searches, ["fwee"])
         self.assertEqual(_search_terms("fwee", "benow.co.kr"), ["fwee"])
+        linked = _SearchClient({
+            "request_info": {"success": True},
+            "search_results": [],
+            "brand_store": {"title": "fwee", "link": "https://benow.co.kr"},
+        })
+        confirmed = lookup_brand_on_amazon("fwee", domain="https://benow.co.kr", client=linked)
+        self.assertEqual(confirmed.status, PRESENT)
+        self.assertEqual(confirmed.source, "brand_store")
 
     def test_xvive_brand_field_matches_the_longer_prospect_name(self) -> None:
         client = _SearchClient({
@@ -273,10 +297,18 @@ class AmazonLookupTests(unittest.TestCase):
                 "price": {"value": 149},
             }],
         })
-        found = lookup_brand_on_amazon("Xvive Audio", domain="xviveaudio.com", client=client)
+        found = lookup_brand_on_amazon(
+            "Xvive Audio",
+            domain="xviveaudio.com",
+            client=client,
+            category_terms=["guitar wireless system"],
+        )
         self.assertEqual(found.status, PRESENT)
         self.assertEqual(found.listings[0]["asin"], "B07XVIVEU2")
         self.assertIn("xvive audio", client.searches[0])
+        name_only = lookup_brand_on_amazon("Xvive Audio", domain="xviveaudio.com", client=client)
+        self.assertEqual(name_only.status, ABSENT)
+        self.assertIn("B07XVIVEU2", name_only.rejected_asins)
 
     def test_a_failed_query_blocks_an_absence_claim(self) -> None:
         class _ByTerm:
@@ -303,11 +335,17 @@ class AmazonLookupTests(unittest.TestCase):
                 "Earth Moon Magick",
                 domain="earthmoonmagick.com",
                 client=client,
+                category_terms=["tarot"],
             )
-            self.assertEqual(found.status, UNKNOWN, brand)
             self.assertNotIn("earth", client.searches)
             self.assertTrue(any(term.startswith("earth moon") for term in client.searches))
-        real = lookup_brand_on_amazon(
+            if brand:
+                self.assertEqual(found.status, ABSENT, brand)
+                self.assertEqual(found.rejected_asins, ("B0EARTHBAG1",))
+                self.assertEqual(found.listings, ())
+            else:
+                self.assertEqual(found.status, UNKNOWN, brand)
+        bare = lookup_brand_on_amazon(
             "Earth Moon Magick",
             domain="earthmoonmagick.com",
             client=_SearchClient({
@@ -319,8 +357,300 @@ class AmazonLookupTests(unittest.TestCase):
                 }],
             }),
         )
+        self.assertEqual(bare.status, ABSENT)
+        self.assertIn("B0MAGICK01", bare.rejected_asins)
+        real = lookup_brand_on_amazon(
+            "Earth Moon Magick",
+            domain="earthmoonmagick.com",
+            client=_SearchClient({
+                "request_info": {"success": True},
+                "search_results": [{
+                    "asin": "B0MAGICK01",
+                    "title": "Earth Moon Magick Tarot Deck",
+                    "brand": "Earth Moon Magick",
+                }],
+            }),
+            product_terms=["tarot deck"],
+        )
         self.assertEqual(real.status, PRESENT)
         self.assertEqual(real.listings[0]["asin"], "B0MAGICK01")
+
+    def test_babaco_alarm_systems_rejects_the_skincare_namesake(self) -> None:
+        """Run 3892: Babaco Alarm Systems was matched to a Korean skincare Babaco."""
+
+        client = _SearchClient({
+            "request_info": {"success": True},
+            "search_results": [
+                {
+                    "asin": "B0H4ZHBSSQ",
+                    "title": "Babaco Fresh Grain Cleanser",
+                    "brand": "Babaco",
+                    "categories": [{"name": "Skin Care"}],
+                    "link": "https://www.amazon.com/dp/B0H4ZHBSSQ",
+                },
+                {
+                    "asin": "B0H5J2ZG8X",
+                    "title": "Babaco NMN AI Mirror Mask",
+                    "brand": "Babaco",
+                    "link": "https://www.amazon.com/dp/B0H5J2ZG8X",
+                },
+                {
+                    "asin": "B0H5HNYNQW",
+                    "title": "Babaco Panthe Barrier Cream",
+                    "brand": "Babaco",
+                    "link": "https://www.amazon.com/dp/B0H5HNYNQW",
+                },
+            ],
+        })
+        found = lookup_brand_on_amazon(
+            "Babaco Alarm Systems",
+            domain="https://babaco.com",
+            client=client,
+            category_terms=["semi trailer door lock"],
+            product_terms=["TRUK-LOK semi trailer door lock"],
+        )
+        self.assertEqual(found.status, ABSENT, found.detail)
+        self.assertEqual(found.source, "rejected_name_match")
+        self.assertEqual(found.listings, ())
+        self.assertEqual(
+            found.rejected_asins,
+            ("B0H4ZHBSSQ", "B0H5J2ZG8X", "B0H5HNYNQW"),
+        )
+        self.assertEqual(client.fetched, [])
+        warning = " ".join(presence_warnings(found))
+        self.assertIn("Amazon presence: absent (rejected_name_match).", warning)
+        for asin in found.rejected_asins:
+            self.assertIn(asin, warning)
+
+        stuffed = lookup_brand_on_amazon(
+            "Babaco Alarm Systems",
+            domain="https://babaco.com",
+            client=_SearchClient({
+                "request_info": {"success": True},
+                "search_results": [{
+                    "asin": "B0H4ZHBSSQ",
+                    "title": "Babaco Semi Trailer Door Lock Fresh Grain",
+                    "brand": "Babaco",
+                    "link": "https://www.amazon.com/dp/B0H4ZHBSSQ",
+                }],
+            }),
+            category_terms=["semi trailer door lock"],
+            product_terms=["TRUK-LOK trailer door lock"],
+        )
+        self.assertEqual(stuffed.status, ABSENT)
+        self.assertIn("B0H4ZHBSSQ", stuffed.rejected_asins)
+
+    def test_full_brand_and_category_overlap_is_present(self) -> None:
+        found = lookup_brand_on_amazon(
+            "Babaco Alarm Systems",
+            domain="https://babaco.com",
+            client=_SearchClient({
+                "request_info": {"success": True},
+                "search_results": [{
+                    "asin": "B0TRUKLOK1",
+                    "title": "TRUK-LOK Semi Trailer Door Lock",
+                    "brand": "Babaco Alarm Systems",
+                    "category": "Trailer Door Locks",
+                    "link": "https://www.amazon.com/dp/B0TRUKLOK1",
+                }],
+            }),
+            category_terms=["semi trailer door lock"],
+            product_terms=["TRUK-LOK semi trailer door lock"],
+        )
+        self.assertEqual(found.status, PRESENT, found.detail)
+        self.assertEqual([item["asin"] for item in found.listings], ["B0TRUKLOK1"])
+        self.assertEqual(found.rejected_asins, ())
+
+        linked = lookup_brand_on_amazon(
+            "Babaco Alarm Systems",
+            domain="https://www.babaco.com",
+            client=_SearchClient({
+                "request_info": {"success": True},
+                "search_results": [{
+                    "asin": "B0H4ZHBSSQ",
+                    "title": "Babaco Fresh Grain Cleanser",
+                    "brand": "Babaco",
+                    "link": "https://www.babaco.com/products/truk-lok",
+                }],
+            }),
+            category_terms=["semi trailer door lock"],
+        )
+        self.assertEqual(linked.status, PRESENT)
+        self.assertEqual(linked.listings[0]["asin"], "B0H4ZHBSSQ")
+
+    def test_exact_short_brand_with_category_overlap_is_present(self) -> None:
+        peeler = {
+            "asin": "B0OXOPEEL01",
+            "title": "OXO Good Grips Vegetable Peeler",
+            "brand": "Oxo",
+            "link": "https://www.amazon.com/dp/B0OXOPEEL01",
+        }
+        found = lookup_brand_on_amazon(
+            "OXO",
+            domain="https://oxo.com",
+            client=_SearchClient({"request_info": {"success": True}, "search_results": [peeler]}),
+            category_terms=["vegetable peeler"],
+        )
+        self.assertEqual(found.status, PRESENT, found.detail)
+        self.assertEqual(found.listings[0]["asin"], "B0OXOPEEL01")
+        self.assertEqual(found.rejected_asins, ())
+
+        name_only = lookup_brand_on_amazon(
+            "OXO",
+            domain="https://oxo.com",
+            client=_SearchClient({"request_info": {"success": True}, "search_results": [peeler]}),
+        )
+        self.assertEqual(name_only.status, ABSENT)
+        self.assertEqual(name_only.listings, ())
+        self.assertIn("B0OXOPEEL01", name_only.rejected_asins)
+
+        prefix = lookup_brand_on_amazon(
+            "OXO Housewares",
+            domain="https://oxohousewares.com",
+            client=_SearchClient({"request_info": {"success": True}, "search_results": [peeler]}),
+            category_terms=["vegetable peeler"],
+        )
+        self.assertNotEqual(prefix.status, PRESENT)
+        self.assertEqual(prefix.listings, ())
+
+    def test_a_later_hit_for_the_same_asin_can_corroborate(self) -> None:
+        class _ByTerm:
+            def __init__(self, payloads, *, fail_first: str = ""):
+                self.payloads = payloads
+                self.fail_first = fail_first
+                self.failed: set[str] = set()
+                self.searches: list[str] = []
+                self.fetched: list[str] = []
+
+            def search(self, term, page=1, amazon_domain=None):
+                del page, amazon_domain
+                self.searches.append(term)
+                if term == self.fail_first and term not in self.failed:
+                    self.failed.add(term)
+                    raise TimeoutError("amazon search timed out")
+                return self.payloads.get(term, {"request_info": {"success": True}, "search_results": []})
+
+            def get_product(self, asin, amazon_domain=None):
+                del amazon_domain
+                self.fetched.append(asin)
+                return {}
+
+        short = {
+            "asin": "B07XVIVEU2",
+            "title": "Xvive U2",
+            "brand": "Xvive",
+            "link": "https://www.amazon.com/dp/B07XVIVEU2",
+        }
+        long = {
+            "asin": "B07XVIVEU2",
+            "title": "Xvive U2 Guitar Wireless System",
+            "brand": "Xvive",
+            "link": "https://www.amazon.com/dp/B07XVIVEU2",
+        }
+        client = _ByTerm({
+            "xvive audio": {"request_info": {"success": True}, "search_results": [short]},
+            "xvive": {"request_info": {"success": True}, "search_results": [long]},
+        })
+        found = lookup_brand_on_amazon(
+            "Xvive Audio",
+            domain="xviveaudio.com",
+            client=client,
+            category_terms=["guitar wireless system"],
+        )
+        self.assertEqual(found.status, PRESENT, found.detail)
+        self.assertEqual(found.listings[0]["asin"], "B07XVIVEU2")
+        self.assertIn("Guitar Wireless System", found.listings[0]["title"])
+        self.assertNotIn("B07XVIVEU2", found.rejected_asins)
+        self.assertEqual(client.fetched, ["B07XVIVEU2"])
+
+        delayed = _ByTerm(
+            {"xvive": {"request_info": {"success": True}, "search_results": [long]}},
+            fail_first="xvive audio",
+        )
+        after_timeout = lookup_brand_on_amazon(
+            "Xvive Audio",
+            domain="xviveaudio.com",
+            client=delayed,
+            category_terms=["guitar wireless system"],
+        )
+        self.assertEqual(after_timeout.status, PRESENT, after_timeout.detail)
+        self.assertEqual(after_timeout.listings[0]["title"], "Xvive U2 Guitar Wireless System")
+
+        skincare = {
+            "asin": "B0H4ZHBSSQ",
+            "title": "Babaco Fresh Grain Cleanser",
+            "brand": "Babaco",
+            "link": "https://www.amazon.com/dp/B0H4ZHBSSQ",
+        }
+        owned = {
+            "asin": "B0H4ZHBSSQ",
+            "title": "Babaco Fresh Grain Cleanser",
+            "brand": "Babaco",
+            "link": "https://www.babaco.com/products/truk-lok",
+        }
+        linked_later = _ByTerm({
+            "babaco alarm systems": {
+                "request_info": {"success": True},
+                "search_results": [skincare],
+                "brand_store": {"title": "Babaco", "link": "https://www.amazon.com/stores/Babaco/page/ABC"},
+            },
+            "babaco": {"request_info": {"success": True}, "search_results": [owned]},
+        })
+        recovered = lookup_brand_on_amazon(
+            "Babaco Alarm Systems",
+            domain="https://babaco.com",
+            client=linked_later,
+            category_terms=["semi trailer door lock"],
+            product_terms=["TRUK-LOK semi trailer door lock"],
+        )
+        self.assertEqual(recovered.status, PRESENT, recovered.detail)
+        self.assertEqual(recovered.listings[0]["asin"], "B0H4ZHBSSQ")
+        self.assertNotIn("B0H4ZHBSSQ", recovered.rejected_asins)
+
+    def test_short_product_words_count_toward_category_overlap(self) -> None:
+        cases = (
+            ("Acme", "Acme Tea", ["tea"], "B0ACMETEA01"),
+            ("Acme", "Acme Face Oil", ["oil"], "B0ACMEOIL1"),
+            ("Acme", "Acme Wax", ["wax"], "B0ACMEWAX1"),
+            ("花王", "花王 保湿", ["保湿"], "B0KAO000001"),
+        )
+        for brand, title, terms, asin in cases:
+            found = lookup_brand_on_amazon(
+                brand,
+                domain="https://acme.example",
+                client=_SearchClient({
+                    "request_info": {"success": True},
+                    "search_results": [{
+                        "asin": asin,
+                        "title": title,
+                        "brand": brand,
+                        "link": f"https://www.amazon.com/dp/{asin}",
+                    }],
+                }),
+                category_terms=terms,
+                product_terms=[title],
+            )
+            self.assertEqual(found.status, PRESENT, f"{brand} {title} {found.detail}")
+            self.assertEqual(found.listings[0]["asin"], asin)
+
+        brand_only = lookup_brand_on_amazon(
+            "Acme",
+            domain="https://acme.example",
+            client=_SearchClient({
+                "request_info": {"success": True},
+                "search_results": [{
+                    "asin": "B0ACMEONLY",
+                    "title": "Acme",
+                    "brand": "Acme",
+                    "link": "https://www.amazon.com/dp/B0ACMEONLY",
+                }],
+            }),
+            category_terms=["tea"],
+            product_terms=["Acme Tea"],
+        )
+        self.assertEqual(brand_only.status, ABSENT, brand_only.detail)
+        self.assertEqual(brand_only.listings, ())
+        self.assertIn("B0ACMEONLY", brand_only.rejected_asins)
 
 
 class ContentGateAmazonTests(unittest.TestCase):
@@ -698,6 +1028,53 @@ class DeckAmazonStatusTests(unittest.TestCase):
         self.assertEqual(result.design_title, "Babaco Alarm Systems x anata strategy deck")
         self.assertIn("not an Amazon seller", html)
         self.assertTrue(result.content_gate_passed, result.content_gate_findings)
+
+    def test_website_deck_passes_category_terms_and_names_rejected_asins(self) -> None:
+        captured: dict[str, object] = {}
+
+        def lookup(brand, domain="", category_terms=(), product_terms=()):
+            captured["brand"] = brand
+            captured["domain"] = domain
+            captured["category_terms"] = list(category_terms)
+            captured["product_terms"] = list(product_terms)
+            return AmazonPresence(
+                status=ABSENT,
+                source="rejected_name_match",
+                detail="name only",
+                rejected_asins=("B0H4ZHBSSQ", "B0H5J2ZG8X", "B0H5HNYNQW"),
+            )
+
+        session_factory = create_session_factory("sqlite:///:memory:")
+        init_database(session_factory)
+        hero = _hero(
+            "Babaco Alarm Systems",
+            "TRUK-LOK Semi Trailer Door Lock",
+            "Babaco Alarm Systems makes TRUK-LOK locks for semi trailer doors.",
+            source_url="https://babaco.com",
+            product_type="Trailer door lock",
+        )
+        with session_scope(session_factory) as session:
+            service = DeckGenerationService(_build_settings(), session)
+            service.product_research.enrich_target_product = lambda _target: hero  # type: ignore[method-assign]
+            service.amazon_lookup = lookup  # type: ignore[method-assign]
+            result = service.generate_deck(
+                target_product_input="https://babaco.com",
+                brand_name="Babaco Alarm Systems",
+                category_label="semi trailer door lock",
+                include_recommended_plan=True,
+                growth_plan_inputs={},
+            )
+        self.assertEqual(captured["brand"], "Babaco Alarm Systems")
+        self.assertIn("babaco.com", str(captured["domain"]))
+        self.assertIn("semi trailer door lock", " ".join(captured["category_terms"]).lower())
+        self.assertIn("truk-lok", " ".join(captured["product_terms"]).lower())
+        self.assertEqual(result.amazon_presence, ABSENT)
+        self.assertEqual(result.amazon_listings, ())
+        warning = " ".join(result.warnings)
+        self.assertIn("B0H4ZHBSSQ", warning)
+        self.assertIn("B0H5J2ZG8X", warning)
+        self.assertIn("B0H5HNYNQW", warning)
+        self.assertNotIn("Fresh Grain", warning)
 
     def test_unknown_presence_makes_no_amazon_claim(self) -> None:
         result, html = self._generate(_presence(UNKNOWN))

@@ -2,14 +2,24 @@
 
 A website with no attached ASIN is not evidence that the brand is off Amazon.
 This module searches Amazon through the Rainforest client the repo already
-uses, with the same brand-match rules as the outbound Amazon check.
+uses. A shared name is not enough to call the brand present.
+
+A listing counts only when one of these is true:
+
+- the Amazon brand is the full prospect name (a generic suffix such as
+  "Audio" or "Global" may be dropped; the first token alone may not), and
+  the title or category overlaps the competitor category, keywords, or the
+  brand website's product terms
+- a listing or store link uses the brand's website domain
+
+A name-only hit is not present. The deck stays on the launch plan, and the
+rejected ASINs are named on the run.
 
 The result is one of three states:
 
-- ``present``: a brand store or a confident listing match. The deck builds an
-  existing-seller plan from those listings.
-- ``absent``: Amazon answered and none of the searches returned a listing or
-  a brand store. Only this state may say the brand is not an Amazon seller.
+- ``present``: a corroborated listing, or a store link on the brand domain.
+- ``absent``: Amazon answered and nothing corroborated this brand. Only this
+  state may say the brand is not an Amazon seller.
 - ``unknown``: no key, a failed call, or results we could not attribute. The
   deck makes no claim about Amazon presence.
 """
@@ -19,8 +29,9 @@ from __future__ import annotations
 import logging
 import os
 import re
+import unicodedata
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Sequence
 
 logger = logging.getLogger(__name__)
 
@@ -28,7 +39,6 @@ PRESENT = "present"
 ABSENT = "absent"
 UNKNOWN = "unknown"
 
-_CONFIDENT = {"medium", "high"}
 _STORE_KEYS = ("brand_store", "store", "brand_header")
 
 
@@ -40,14 +50,24 @@ class AmazonPresence:
     source: str
     detail: str = ""
     listings: tuple[dict[str, Any], ...] = ()
+    rejected_asins: tuple[str, ...] = ()
 
     @property
     def absence_confirmed(self) -> bool:
         return self.status == ABSENT
 
 
-def unknown_presence(source: str, detail: str = "") -> AmazonPresence:
-    return AmazonPresence(status=UNKNOWN, source=source, detail=detail)
+def unknown_presence(
+    source: str,
+    detail: str = "",
+    rejected_asins: tuple[str, ...] = (),
+) -> AmazonPresence:
+    return AmazonPresence(
+        status=UNKNOWN,
+        source=source,
+        detail=detail,
+        rejected_asins=rejected_asins,
+    )
 
 
 def attached_presence(asin: str = "") -> AmazonPresence:
@@ -63,6 +83,18 @@ def attached_presence(asin: str = "") -> AmazonPresence:
         source="attached_listing",
         detail="An Amazon ASIN or URL was supplied.",
     )
+
+
+def presence_warnings(presence: AmazonPresence) -> list[str]:
+    """Operator lines for a presence result, including rejected name matches."""
+
+    lines: list[str] = []
+    if presence.source != "attached_listing":
+        lines.append(f"Amazon presence: {presence.status} ({presence.source}).")
+    if presence.rejected_asins:
+        joined = ", ".join(presence.rejected_asins)
+        lines.append(f"Amazon presence rejected unverified name matches: {joined}.")
+    return lines
 
 
 def listing_plan_text(brand: str, listings: list[dict[str, Any]] | tuple[dict[str, Any], ...]) -> str:
@@ -110,18 +142,39 @@ def lookup_brand_on_amazon(
     *,
     domain: str = "",
     client: Any = None,
+    category_terms: Sequence[str] = (),
+    product_terms: Sequence[str] = (),
 ) -> AmazonPresence:
-    """Search Amazon for the brand. Failures stay unknown and never raise."""
+    """Search Amazon for the brand. Failures stay unknown and never raise.
+
+    ``category_terms`` are the competitor category and keyword phrases.
+    ``product_terms`` are words from the brand's own website. A listing whose
+    brand field only shares the prospect's first token is rejected unless its
+    link uses ``domain``.
+    """
 
     try:
-        return _lookup(brand, domain=domain, client=client)
+        return _lookup(
+            brand,
+            domain=domain,
+            client=client,
+            category_terms=category_terms,
+            product_terms=product_terms,
+        )
     except Exception as exc:  # noqa: BLE001 — a provider failure must not invent an absence
         logger.warning("Amazon presence lookup failed: %s", exc)
         return unknown_presence("error", "Amazon search failed.")
 
 
-def _lookup(brand: str, *, domain: str, client: Any) -> AmazonPresence:
-    from outbound_amazon import _compact, brand_candidates
+def _lookup(
+    brand: str,
+    *,
+    domain: str,
+    client: Any,
+    category_terms: Sequence[str] = (),
+    product_terms: Sequence[str] = (),
+) -> AmazonPresence:
+    from outbound_amazon import brand_candidates
 
     terms = _search_terms(brand, domain)
     if not terms and not brand_candidates(brand, "", limit=1):
@@ -146,12 +199,14 @@ def _lookup(brand: str, *, domain: str, client: Any) -> AmazonPresence:
     if search is None:
         return unknown_presence("unconfigured", "Amazon search is not configured.")
 
+    evidence = _evidence_tokens(category_terms, product_terms, brand=brand)
     completed_empty = 0
     completed_with_rows = 0
     incomplete = False
-    matched: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    store_hit = False
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    group_order: list[str] = []
+    store_domain = False
+    name_only_store = False
     for term in terms:
         try:
             payload = search(term)
@@ -166,8 +221,10 @@ def _lookup(brand: str, *, domain: str, client: Any) -> AmazonPresence:
         if isinstance(info, dict) and info.get("success") is False:
             incomplete = True
             continue
-        if _store_matches(payload, candidates):
-            store_hit = True
+        if _store_domain_matches(payload, domain):
+            store_domain = True
+        elif _store_name_hit(payload, candidates, brand):
+            name_only_store = True
         results = payload.get("search_results")
         if not isinstance(results, list):
             incomplete = True
@@ -176,38 +233,69 @@ def _lookup(brand: str, *, domain: str, client: Any) -> AmazonPresence:
             completed_empty += 1
             continue
         completed_with_rows += 1
-        high = False
         for item in results:
             if not isinstance(item, dict):
                 continue
-            confidence = _listing_confidence(candidates, item)
-            if confidence not in _CONFIDENT:
+            asin = str(item.get("asin") or "").strip().upper()
+            title_key = _identity(str(item.get("title") or ""))
+            key = f"asin:{asin}" if asin else f"title:{title_key}"
+            if key in {"asin:", "title:"}:
                 continue
-            key = str(item.get("asin") or "").strip() or _compact(item.get("title"))
-            if not key or key in seen:
-                continue
-            seen.add(key)
-            matched.append(item)
-            if confidence == "high":
-                high = True
-            if len(matched) >= 4:
-                break
-        if high or len(matched) >= 4:
-            break
+            bucket = grouped.get(key)
+            if bucket is None:
+                grouped[key] = [item]
+                group_order.append(key)
+            else:
+                bucket.append(item)
 
-    if matched or store_hit:
+    # Every query is finished before a row is kept or rejected. A thin first
+    # hit must not hide a later title, category, or brand-domain link for the
+    # same ASIN, and a full roster must not skip the remaining names.
+    matched: list[dict[str, Any]] = []
+    rejected: list[str] = []
+    unattributed = False
+    for key in group_order:
+        hits = grouped[key]
+        corroborated = [
+            hit for hit in hits
+            if _is_corroborated(hit, brand=brand, domain=domain, evidence=evidence)
+        ]
+        if corroborated:
+            matched.append(_preferred_hit(corroborated, evidence=evidence, brand=brand))
+            continue
+        if any(_is_name_hit(hit, candidates, brand) for hit in hits):
+            asin = next(
+                (str(hit.get("asin") or "").strip().upper() for hit in hits if str(hit.get("asin") or "").strip()),
+                "",
+            )
+            if asin and asin not in rejected and len(rejected) < 8:
+                rejected.append(asin)
+            continue
+        unattributed = True
+
+    rejected_asins = tuple(rejected)
+    if matched or store_domain:
         listings = tuple(_enrich_listing(client, item) for item in matched[:4])
-        source = "brand_store" if store_hit and not matched else "rainforest_search"
+        source = "brand_store" if store_domain and not matched else "rainforest_search"
         return AmazonPresence(
             status=PRESENT,
             source=source,
-            detail="Amazon search returned a brand store or a listing whose brand matches.",
+            detail="Amazon search returned a listing corroborated by category, product terms, or the brand website.",
             listings=listings,
+            rejected_asins=rejected_asins,
         )
     if incomplete:
         return unknown_presence(
             "incomplete",
             "Amazon search did not finish for every name, so absence was not confirmed.",
+            rejected_asins,
+        )
+    if (rejected_asins or name_only_store) and not unattributed:
+        return AmazonPresence(
+            status=ABSENT,
+            source="rejected_name_match",
+            detail="Amazon name matches were not corroborated, so this brand is treated as not present.",
+            rejected_asins=rejected_asins,
         )
     if completed_with_rows == 0 and completed_empty > 0:
         return AmazonPresence(
@@ -215,10 +303,11 @@ def _lookup(brand: str, *, domain: str, client: Any) -> AmazonPresence:
             source="rainforest_search",
             detail="Every Amazon search finished with no listings and no brand store.",
         )
-    if completed_with_rows:
+    if completed_with_rows or unattributed:
         return unknown_presence(
             "unattributed",
             "Amazon returned listings, but none could be confirmed as this brand.",
+            rejected_asins,
         )
     return unknown_presence("error", "Amazon search did not answer.")
 
@@ -249,9 +338,9 @@ def _search_terms(brand: str, domain: str) -> list[str]:
     field is "IChoose", and the two-word query does not return those listings.
     """
 
-    from outbound_amazon import _TRAILING_TOKENS, _clean_name, _compact, _domain_stem
+    from outbound_amazon import _TRAILING_TOKENS, _domain_stem
 
-    tokens = _clean_name(brand).split()
+    tokens = _fold_words(brand).split()
     while len(tokens) > 1 and tokens[-1] in _TRAILING_TOKENS:
         tokens.pop()
     terms: list[str] = []
@@ -263,7 +352,7 @@ def _search_terms(brand: str, domain: str) -> list[str]:
         if short not in terms:
             terms.append(short)
     stem = _domain_stem(domain)
-    compact_brand = _compact(" ".join(tokens))
+    compact_brand = _identity(" ".join(tokens))
     if stem and (
         not compact_brand
         or stem == compact_brand
@@ -275,9 +364,7 @@ def _search_terms(brand: str, domain: str) -> list[str]:
     return terms[:3]
 
 
-def _store_matches(payload: dict[str, Any], candidates: list[str]) -> bool:
-    from outbound_amazon import _compact
-
+def _store_blocks(payload: dict[str, Any]) -> list[dict[str, Any]]:
     blocks: list[dict[str, Any]] = []
     for key in _STORE_KEYS:
         block = payload.get(key)
@@ -285,14 +372,27 @@ def _store_matches(payload: dict[str, Any], candidates: list[str]) -> bool:
             blocks.append(block)
         elif isinstance(block, list):
             blocks.extend(item for item in block if isinstance(item, dict))
-    for block in blocks:
+    return blocks
+
+
+def _store_domain_matches(payload: dict[str, Any], domain: str) -> bool:
+    """True when a store link is on the prospect's website, not an Amazon slug."""
+
+    return any(_hosts_match(link, domain) for block in _store_blocks(payload) for link in _iter_links(block))
+
+
+def _store_name_hit(payload: dict[str, Any], candidates: list[str], brand: str) -> bool:
+    """True when a store is named like the brand but does not use its domain."""
+
+    for block in _store_blocks(payload):
         name = str(block.get("brand") or block.get("title") or block.get("name") or "")
-        link = str(block.get("link") or block.get("url") or block.get("store_link") or "")
-        if _listing_confidence(candidates, {"brand": name, "title": name}) in _CONFIDENT:
+        if _is_name_hit({"brand": name, "title": name}, candidates, brand):
             return True
+        link = str(block.get("link") or block.get("url") or block.get("store_link") or "")
         if "/stores/" in link.lower():
             slug = link.lower().split("/stores/", 1)[1].split("/", 1)[0]
-            if any(_compact(cand) and _compact(cand) in _compact(slug) for cand in candidates):
+            slug_id = _identity(slug)
+            if any(_identity(cand) and _identity(cand) in slug_id for cand in candidates):
                 return True
     return False
 
@@ -305,77 +405,244 @@ _GENERIC_BRAND_TOKENS = frozenset({
 })
 
 
-def _brand_field_aligns(candidates: list[str], brand_norm: str, title: str) -> bool:
-    """True when the Amazon brand field is this prospect, not a shared first word.
+def _identity(value: str) -> str:
+    """Letters and digits only, after NFKC and casefold.
 
-    Casing is ignored. "IChoose", "ICHOOSE", and "I Choose" compact to the
-    same value. A concatenated candidate such as "ichooseglobal" matches the
-    brand field "IChoose" because the leftover suffix is the generic word
-    "global". "Earth" does not match "Earth Moon Magick": the leftover is not
-    one generic suffix.
+    "OXO", "Oxo", and "oxo" are the same brand field. A prefix match still
+    has its own length guard. Category overlap does not.
     """
 
-    from outbound_amazon import _clean_name, _compact
+    text = unicodedata.normalize("NFKC", str(value or "")).casefold()
+    return re.sub(r"[^\w]+", "", text, flags=re.UNICODE)
 
-    if len(brand_norm) < 4:
+
+def _fold_words(value: str) -> str:
+    """Unicode words, NFKC and casefolded, with punctuation turned into spaces."""
+
+    text = unicodedata.normalize("NFKC", str(value or "")).casefold()
+    text = re.sub(r"[^\w]+", " ", text, flags=re.UNICODE)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _brand_field_aligns(candidates: list[str], brand_norm: str) -> bool:
+    """True when the Amazon brand field is this prospect, not a shared first word.
+
+    Exact equality is decided first, including a name shorter than four
+    characters such as "OXO". A prefix or a leftover token still has to be
+    at least four characters, so "Babaco" does not match "Babaco Alarm
+    Systems". A generic suffix such as "audio" or "global" may still drop.
+    Words that merely appear in the listing title do not complete the name.
+    """
+
+    field = _identity(brand_norm)
+    if not field:
         return False
-    generic_compacts = {_compact(token) for token in _GENERIC_BRAND_TOKENS}
-    title_tokens = set(_clean_name(title).split())
+    generic_compacts = {_identity(token) for token in _GENERIC_BRAND_TOKENS}
     for cand in candidates:
-        cleaned = _clean_name(cand)
-        cand_norm = _compact(cleaned)
-        if len(cand_norm) < 4:
+        tokens = _fold_words(cand).split()
+        cand_norm = _identity(cand)
+        if field == cand_norm:
+            return True
+        core = _core_tokens(tokens)
+        if core and _identity(" ".join(core)) == field:
+            return True
+        # A shared prefix shorter than four characters is not the full brand.
+        # "Babaco" does not match "Babaco Alarm Systems". Exact equality above
+        # already accepted "OXO".
+        if len(field) < 4 or len(cand_norm) < 4:
             continue
-        if brand_norm == cand_norm:
-            return True
-        core = _core_tokens(cleaned.split())
-        if core and _compact(" ".join(core)) == brand_norm:
-            return True
-        if cand_norm.startswith(brand_norm):
-            leftover = cand_norm[len(brand_norm):]
+        if cand_norm.startswith(field):
+            leftover = cand_norm[len(field):]
             if leftover in generic_compacts:
                 return True
-        tokens = cleaned.split()
-        if not cand_norm.startswith(brand_norm):
+        if not cand_norm.startswith(field):
             continue
         acc = ""
         used = 0
         for token in tokens:
-            acc += token
+            acc += _identity(token)
             used += 1
-            if acc == brand_norm:
+            if acc == field:
                 rest = tokens[used:]
-                if rest and all(token in _GENERIC_BRAND_TOKENS or token in title_tokens for token in rest):
+                if rest and all(token in _GENERIC_BRAND_TOKENS for token in rest):
                     return True
                 break
     return False
 
 
-def _listing_confidence(candidates: list[str], item: dict[str, Any]) -> str:
-    """Outbound match rules, plus a brand-field prefix that keeps the whole name.
+# Function and commerce words. Length is not the filter: tea, oil, wax, gel,
+# kit, cup, and mat are product language and must be able to corroborate.
+_OVERLAP_STOP = frozenset({
+    "a", "an", "and", "or", "the", "for", "with", "from", "your", "you", "this",
+    "that", "into", "over", "of", "by", "to", "in", "on", "at", "is", "it", "be",
+    "as", "do", "if", "no", "so", "we", "my", "our", "its",
+    "pack", "packs", "count", "size", "amazon", "official", "store", "shop",
+    "brand", "product", "products", "home", "page", "https", "http", "www",
+    "com", "best", "new", "free", "set", "sets", "piece", "pieces",
+}) | _GENERIC_BRAND_TOKENS
 
-    Amazon's brand field for Xvive Audio is often "Xvive". That matches because
-    the leftover word is generic. A title that only shares the first word, such
-    as "Earth Rated" for "Earth Moon Magick", does not.
+_LINK_KEYS = ("link", "url", "product_link", "store_link")
+
+
+def _brand_tokens(brand: str) -> set[str]:
+    return set(_fold_words(brand).split())
+
+
+def _overlap_tokens(value: str, brand_tokens: set[str]) -> set[str]:
+    """Product words, with stopwords, digits, and the brand name removed.
+
+    "Tea", "oil", and "wax" stay. "The" and "pack" do not. The brand's own
+    tokens do not either, so a title that is only the brand name has nothing
+    left to overlap.
     """
 
-    from outbound_amazon import _as_text, _clean_name, _compact, _first_present, match_confidence
+    found: set[str] = set()
+    for token in _fold_words(value).split():
+        if not token or token.isdigit() or token in _OVERLAP_STOP or token in brand_tokens:
+            continue
+        found.add(token)
+    return found
 
-    base = match_confidence(candidates, item)
-    if base in _CONFIDENT:
-        return base
-    brand_value, _ = _first_present(item, ("brand", "brand_name", "manufacturer"))
-    brand_norm = _compact(_as_text(brand_value))
-    title = _clean_name(_as_text(_first_present(item, ("title", "name"))[0]))
-    if _brand_field_aligns(candidates, brand_norm, title):
-        return "high"
-    if brand_norm:
-        return "low"
+
+def _evidence_tokens(*groups: Sequence[str], brand: str) -> set[str]:
+    """Distinctive words from the category, keywords, and the brand website.
+
+    The prospect's own name is not evidence. "Babaco" on a cleanser does not
+    overlap a trailer-lock category just because both strings contain the brand.
+    "Acme Tea" does overlap a tea category.
+    """
+
+    names = _brand_tokens(brand)
+    found: set[str] = set()
+    for group in groups:
+        for value in group:
+            found.update(_overlap_tokens(value, names))
+    return found
+
+
+def _website_host(domain: str) -> str:
+    text = str(domain or "").strip().lower()
+    text = re.sub(r"^[a-z][a-z0-9+.-]*://", "", text)
+    host = text.split("/")[0].split("?")[0].split("#")[0]
+    if host.startswith("www."):
+        host = host[4:]
+    if host.count(".") < 1:
+        return ""
+    return host
+
+
+def _link_host(url: str) -> str:
+    text = str(url or "").strip()
+    if not text.lower().startswith(("http://", "https://")):
+        return ""
+    return _website_host(text)
+
+
+def _hosts_match(url: str, domain: str) -> bool:
+    site = _website_host(domain)
+    host = _link_host(url)
+    if not site or not host:
+        return False
+    return host == site or host.endswith("." + site)
+
+
+def _iter_links(value: Any) -> list[str]:
+    links: list[str] = []
+    if isinstance(value, str):
+        if value.lower().startswith(("http://", "https://")):
+            links.append(value)
+        return links
+    if isinstance(value, dict):
+        for key in _LINK_KEYS:
+            links.extend(_iter_links(value.get(key)))
+        for key in _STORE_KEYS:
+            links.extend(_iter_links(value.get(key)))
+    elif isinstance(value, list):
+        for item in value:
+            links.extend(_iter_links(item))
+    return links
+
+
+def _category_text(item: dict[str, Any]) -> str:
+    parts = [str(item.get("category") or "")]
+    categories = item.get("categories")
+    if isinstance(categories, str):
+        parts.append(categories)
+    elif isinstance(categories, list):
+        for category in categories:
+            if isinstance(category, str):
+                parts.append(category)
+            elif isinstance(category, dict):
+                parts.append(str(category.get("name") or category.get("category") or category.get("title") or ""))
+    return " ".join(part for part in parts if part.strip())
+
+
+def _brand_field(item: dict[str, Any]) -> str:
+    from outbound_amazon import _as_text, _first_present
+
+    value, _path = _first_present(item, ("brand", "brand_name", "manufacturer"))
+    return _identity(_as_text(value))
+
+
+def _preferred_hit(hits: list[dict[str, Any]], *, evidence: set[str], brand: str) -> dict[str, Any]:
+    """The corroborating row with the most category language, then the longer title."""
+
+    def rank(hit: dict[str, Any]) -> tuple[int, int]:
+        title = str(hit.get("title") or hit.get("name") or "")
+        return (1 if _topic_overlaps(hit, evidence, brand) else 0, len(title))
+
+    return max(hits, key=rank)
+
+
+def _topic_overlaps(item: dict[str, Any], evidence: set[str], brand: str) -> bool:
+    from outbound_amazon import _as_text, _first_present
+
+    if not evidence:
+        return False
+    title = _as_text(_first_present(item, ("title", "name"))[0])
+    listing = _overlap_tokens(f"{title} {_category_text(item)}", _brand_tokens(brand))
+    return bool(listing & evidence)
+
+
+def _is_corroborated(
+    item: dict[str, Any],
+    *,
+    brand: str,
+    domain: str,
+    evidence: set[str],
+) -> bool:
+    """True when the listing is more than a shared name."""
+
+    if any(_hosts_match(link, domain) for link in _iter_links(item)):
+        return True
+    field = _brand_field(item)
+    if not field or not _brand_field_aligns([brand], field):
+        return False
+    return _topic_overlaps(item, evidence, brand)
+
+
+def _is_name_hit(item: dict[str, Any], candidates: list[str], brand: str) -> bool:
+    """True when the row shares the prospect's name and nothing more."""
+
+    from outbound_amazon import _as_text, _first_present
+
+    field = _brand_field(item)
+    title = _fold_words(_as_text(_first_present(item, ("title", "name"))[0]))
+    if field and _brand_field_aligns([brand], field):
+        return True
+    tokens = _fold_words(brand).split()
+    # The first token of a longer name is only a partial match once it is
+    # long enough to be its own brand. Exact equality is handled above.
+    if field and len(tokens) > 1 and field == _identity(tokens[0]) and len(field) >= 4:
+        return True
     for cand in candidates:
-        cleaned = _clean_name(cand)
-        if len(_compact(cleaned)) >= 4 and (title == cleaned or title.startswith(cleaned + " ")):
-            return "medium"
-    return "low"
+        cleaned = _fold_words(cand)
+        cand_norm = _identity(cand)
+        if field and cand_norm and field == cand_norm:
+            return True
+        if len(cand_norm) >= 4 and cleaned and (title == cleaned or title.startswith(cleaned + " ")):
+            return True
+    return False
 
 
 def _price_label(value: Any) -> str:
