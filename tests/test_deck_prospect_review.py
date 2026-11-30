@@ -497,6 +497,23 @@ class GeneralizedCheckTests(unittest.TestCase):
                 '<strong data-product-title="Price">Price</strong>'
             ),
         )
+        cjk = "Acme 保湿面霜"
+        self.assertNotIn(
+            "unmatched product title",
+            assess_deck_content(
+                '<meta name="anata-brand" content="Acme">'
+                f'<meta name="anata-listing-titles" content="{cjk}">'
+                f'<strong data-product-title="{cjk}">{cjk}</strong>'
+            ),
+        )
+        self.assertIn(
+            "unmatched product title",
+            assess_deck_content(
+                '<meta name="anata-brand" content="Acme">'
+                f'<meta name="anata-listing-titles" content="{cjk}">'
+                '<strong data-product-title="Acme">Acme</strong>'
+            ),
+        )
 
 
 class CaseStudyTests(unittest.TestCase):

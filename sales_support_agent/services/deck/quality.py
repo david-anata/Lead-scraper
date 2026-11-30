@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import html
 import re
+import unicodedata
 from dataclasses import replace
 from typing import Any
 
@@ -425,15 +426,19 @@ _BRAND_FILLER_TOKENS = frozenset({
 def _plain_title(value: str) -> str:
     """Case and whitespace only. The raw Amazon title is not rewritten."""
 
-    text = html.unescape(value or "")
+    text = unicodedata.normalize("NFKC", html.unescape(value or ""))
     text = text.replace("\u2013", "-").replace("\u2014", "-").replace("&", " ")
     return re.sub(r"\s+", " ", text).strip().casefold()
 
 
 def _match_tokens(value: str) -> list[str]:
-    """Words with case, punctuation, and pack or size suffixes removed."""
+    """Words with case, punctuation, and pack or size suffixes removed.
 
-    raw = re.findall(r"[a-z0-9]+", _plain_title(value))
+    Unicode letters stay. A run of CJK characters is one token, so a
+    title such as "Acme 保湿面霜" is not reduced to the Latin brand.
+    """
+
+    raw = re.findall(r"\w+", _plain_title(value), flags=re.UNICODE)
     tokens: list[str] = []
     index = 0
     while index < len(raw):
