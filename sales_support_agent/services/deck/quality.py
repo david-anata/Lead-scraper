@@ -413,24 +413,84 @@ def _shown_listing_lacks_image(html_text: str) -> bool:
     return bool(_MISSING_IMAGE_RE.search(text))
 
 
+_PACK_OR_SIZE_TOKENS = frozenset({
+    "pack", "packs", "count", "counts", "ct", "pk", "pcs", "pc",
+    "piece", "pieces", "set", "sets", "ounce", "ounces", "oz", "of",
+})
+
+
 def _plain_title(value: str) -> str:
-    """Case and whitespace only. The raw Amazon title is not cleaned first."""
+    """Case and whitespace only. The raw Amazon title is not rewritten."""
 
     text = html.unescape(value or "")
-    text = text.replace("\u2013", "-").replace("\u2014", "-")
+    text = text.replace("\u2013", "-").replace("\u2014", "-").replace("&", " ")
     return re.sub(r"\s+", " ", text).strip().casefold()
 
 
-def _shown_matches_raw_title(shown: str, raw: str) -> bool:
-    """True when the shown title is the raw Amazon title or its leading segment."""
+def _match_tokens(value: str) -> list[str]:
+    """Words with case, punctuation, and pack or size suffixes removed."""
 
-    shown_title = _plain_title(shown)
-    raw_title = _plain_title(raw)
-    if not shown_title or not raw_title:
+    raw = re.findall(r"[a-z0-9]+", _plain_title(value))
+    tokens: list[str] = []
+    index = 0
+    while index < len(raw):
+        token = raw[index]
+        nxt = raw[index + 1] if index + 1 < len(raw) else ""
+        if token in {"pack", "set"} and nxt == "of":
+            index += 2
+            if index < len(raw) and raw[index].isdigit():
+                index += 1
+            continue
+        if token.isdigit() and nxt in _PACK_OR_SIZE_TOKENS:
+            index += 2
+            continue
+        if token in _PACK_OR_SIZE_TOKENS:
+            index += 1
+            continue
+        tokens.append(token)
+        index += 1
+    return tokens
+
+
+def _shown_matches_raw_title(shown: str, raw: str) -> bool:
+    """True when the cleaned title is a segment of the raw Amazon title.
+
+    The shown words must appear in order, contiguous once pack and size
+    tokens are ignored. A site page title, a brand-only fragment, and a
+    placeholder such as "Price" do not match.
+    """
+
+    from sales_support_agent.services.deck.formatting import (
+        looks_like_site_title,
+        price_label_is_placeholder,
+    )
+
+    if not str(shown or "").strip() or not str(raw or "").strip():
         return False
-    if shown_title == raw_title:
-        return True
-    return raw_title.startswith(shown_title + " ") or raw_title.startswith(shown_title + " -") or raw_title.startswith(shown_title + ",")
+    if looks_like_site_title(shown) or (price_label_is_placeholder(shown) and not re.search(r"\d", shown)):
+        return False
+    shown_tokens = _match_tokens(shown)
+    raw_tokens = _match_tokens(raw)
+    if len(shown_tokens) < 2 or len(shown_tokens) > len(raw_tokens):
+        return False
+    span = len(shown_tokens)
+    aligned = any(raw_tokens[start:start + span] == shown_tokens for start in range(len(raw_tokens) - span + 1))
+    if not aligned:
+        return False
+    plain_shown = _plain_title(shown)
+    plain_raw = _plain_title(raw)
+    parts = [part.strip() for part in re.split(r"\s+-\s+|\s+\|\s+", plain_raw) if part.strip()]
+    # A short leading fragment with no product detail is the brand alone.
+    # "Earth Moon Magick" is not the Anima listing. "Xvive U4 Monitor" has
+    # a model token, and a long leading product name is the product.
+    if (
+        len(parts) > 1
+        and parts[0] == plain_shown
+        and len(plain_shown.split()) <= 4
+        and not re.search(r"\d", plain_shown)
+    ):
+        return False
+    return True
 
 
 def _unmatched_product_title(html_text: str) -> bool:

@@ -432,18 +432,51 @@ class GeneralizedCheckTests(unittest.TestCase):
         self.assertLess(len(fwee_title), 80)
         self.assertIn("Blurry Pudding Pot", fwee_title)
         self.assertNotIn("Buildable velvet", fwee_title)
-        wrong_segment = (
-            f'<meta name="anata-listing-titles" content="{elemental}">'
-            '<strong data-product-title="Recycled Paper Cards with Guide Book">'
-            "Recycled Paper Cards with Guide Book</strong>"
-        )
-        self.assertIn("unmatched product title", assess_deck_content(wrong_segment))
         kept_front = (
             f'<meta name="anata-listing-titles" content="{elemental}">'
             '<strong data-product-title="Earth Moon Magick Elemental Empath Oracle Card Set">'
             "Earth Moon Magick Elemental Empath Oracle Card Set</strong>"
         )
         self.assertNotIn("unmatched product title", assess_deck_content(kept_front))
+        anima_shown = (
+            f'<meta name="anata-listing-titles" content="{anima}">'
+            '<strong data-product-title="Anima Tarot de Marseille Cards">'
+            "Anima Tarot de Marseille Cards</strong>"
+        )
+        self.assertNotIn("unmatched product title", assess_deck_content(anima_shown))
+        jerky_raw = "IChoose Sweet & Spicy Mushroom Jerky, Vegan Shiitake, 10 Count (8.8 Ounce (Pack of 1))"
+        cajun_raw = "IChoose Cajun Mushroom Jerky, Vegan Shiitake Snack, 10 Count (8.8 Ounce (Pack of 1))"
+        for raw, cleaned in (
+            (jerky_raw, usable_product_title(jerky_raw, brand="IChoose")),
+            (cajun_raw, usable_product_title(cajun_raw, brand="IChoose")),
+        ):
+            deck = (
+                f'<meta name="anata-listing-titles" content="{raw}">'
+                f'<strong data-product-title="{cleaned}">{cleaned}</strong>'
+            )
+            self.assertNotIn("unmatched product title", assess_deck_content(deck), cleaned)
+        site = "fwee US | New and Innovative: The Future of Makeup"
+        site_deck = (
+            '<meta name="anata-listing-titles" content="fwee Lip & Cheek Blurry Pudding Pot">'
+            f'<strong data-product-title="{site}">{site}</strong>'
+        )
+        findings = assess_deck_content(site_deck)
+        self.assertIn("site title", findings)
+        self.assertIn("unmatched product title", findings)
+        self.assertIn(
+            "unmatched product title",
+            assess_deck_content(
+                f'<meta name="anata-listing-titles" content="{anima}">'
+                '<strong data-product-title="Earth Moon Magick">Earth Moon Magick</strong>'
+            ),
+        )
+        self.assertIn(
+            "unmatched product title",
+            assess_deck_content(
+                f'<meta name="anata-listing-titles" content="{jerky_raw}">'
+                '<strong data-product-title="Price">Price</strong>'
+            ),
+        )
 
 
 class CaseStudyTests(unittest.TestCase):
