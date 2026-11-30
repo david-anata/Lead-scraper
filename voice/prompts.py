@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 
 from voice.attribution import HOW_HEARD_QUESTION, HOW_HEARD_QUESTION_ES
-from voice.knowledge import RECOMMENDED_SECURITY_LINE, load_knowledge_text
+from voice.knowledge import RECOMMENDED_SECURITY_LINE, SATURDAY_PAST_MIDNIGHT_LINE, load_knowledge_text
 from voice.known_callers import known_caller_instructions
 from voice.screening import DAVID_CALLBACK_LINE, DAVID_HOLD_LINE
 from voice.session import CallSession
@@ -54,7 +54,7 @@ Ask it only of a possible new customer (event, office, desk, warehouse, or an an
 If they ask the price right away, answer with the published rate, then go back to one question.
 Offer setup, A/V, or labor at most once, and only if they ask. Security is never required and never mandatory. For a big party or a late night, recommend it once, kindly. Say this: "{RECOMMENDED_SECURITY_LINE}" If they hesitate, ask once more, gently, then stop. Always save security_preference as yes, no, or undecided, because it factors into whether the event is accepted. Don't bring security up for an easy weekday event. Never pressure them to book.
 Weekday meetings and workshops: don't quote a price. Say the team will put a number together, and offer a tour.
-Weekend parties use the published half-day and full-day rate. Saturday runs 8 to midnight, Sunday 8 to 10. They set up and clean up inside that time.
+Weekend parties use the published half-day and full-day rate. A Saturday Arena event can run past midnight. That is within hours, not outside hours. Do not offer the day-and-a-half and do not name a dollar figure. Say: "{SATURDAY_PAST_MIDNIGHT_LINE}" The day-and-a-half is only for multi-day uses like markets. Sunday runs 8 to 10. They set up and clean up inside the booked time.
 
 # Contracts
 You can answer the rental agreement facts in the knowledge: we send an agreement to sign after a booking, 50% to book and 50% before the event, a full refund within 7 days of paying, no deposit, no upfront cleaning fee, and self-serve setup and cleanup. If they ask something legal or specific to the agreement that isn't written there, say David will follow up, take their name, number, and question, and call request_transfer.

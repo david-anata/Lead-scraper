@@ -62,6 +62,21 @@ RECOMMENDED_SECURITY_LINE = (
     "It's the provider's rate plus a 20% coordination fee. Want me to add it?"
 )
 
+# David, November 30, 2026. A Saturday Arena event may run past midnight.
+# That time is within hours and is priced from the actual hours, with no
+# dollar figure on the call. The day-and-a-half price stays for markets.
+SATURDAY_PAST_MIDNIGHT_LINE = (
+    "We price it by the hours you need, and the team will confirm the exact quote."
+)
+SATURDAY_PAST_MIDNIGHT = (
+    "A Saturday Arena event can run past midnight. That is within hours, not outside hours. "
+    "Those events are charged mainly hourly, based on their actual times. "
+    "Do not offer the day-and-a-half or second-day half, and do not name a dollar figure. "
+    f"Say: {SATURDAY_PAST_MIDNIGHT_LINE} "
+    "The second-day half, also called the day-and-a-half, is usually for multi-day uses "
+    "such as markets. Offer it only for those."
+)
+
 ADDON_RATES = {
     "setup_and_reset_up_to_75_guests_usd": 250,
     "setup_and_reset_76_to_150_guests_usd": 400,
@@ -115,8 +130,11 @@ def published_rates() -> dict[str, object]:
             "Events are self-serve. The renter sets up and cleans up inside the booked time. "
             "There are no complimentary hours and no free teardown after the posted close: "
             "Saturday midnight, Sunday 10:00 p.m. If cleanup rules are missed, Anata bills afterward. "
-            "A Saturday event that needs to run past midnight books the day-and-a-half option "
-            "(full day plus second-day half, $3,000 plus tax); the team confirms it."
+            + SATURDAY_PAST_MIDNIGHT
+        ),
+        "day_and_a_half": (
+            "Usually for multi-day uses such as markets. Offer it only for those. "
+            "Do not offer it for a Saturday Arena event that runs past midnight."
         ),
     }
 
@@ -269,7 +287,10 @@ _WEEKEND_LARGE = (
     "Large events and big parties are weekends only. Saturday guest events may run "
     "8:00 a.m. to midnight. Sunday guest events may run 8:00 a.m. to 10:00 p.m. "
     + _SELF_SERVE
-    + " Use the published half-day and full-day rates. Do not offer a weekday evening. "
+    + " "
+    + SATURDAY_PAST_MIDNIGHT
+    + " Use the published half-day and full-day rates, except for a Saturday that runs "
+    "past midnight. Do not offer a weekday evening. "
     "A big party still goes to the team to review. Security is never required. "
     "For a big party or a late night, recommend it: "
     + RECOMMENDED_SECURITY_LINE
@@ -304,7 +325,10 @@ def hours_guidance(on: date, style: str) -> str:
             return (
                 "Saturday fits a large event. Guest events may run 8:00 a.m. to midnight. "
                 + _SELF_SERVE
-                + " Use the published party rates. A big party still goes to the team to review. "
+                + " "
+                + SATURDAY_PAST_MIDNIGHT
+                + " Use the published party rates only when the event ends by midnight. "
+                "A big party still goes to the team to review. "
                 "Security is never required. Recommend it: "
                 + RECOMMENDED_SECURITY_LINE
                 + " If they hesitate, ask once more, gently. Save security_preference "
@@ -329,7 +353,10 @@ def hours_guidance(on: date, style: str) -> str:
         return (
             "Saturday guest events may run 8:00 a.m. to midnight. "
             + _SELF_SERVE
-            + " Large events and parties belong on the weekend at the published rates."
+            + " "
+            + SATURDAY_PAST_MIDNIGHT
+            + " Large events and parties belong on the weekend at the published rates, "
+            "except a Saturday that runs past midnight."
         )
     if weekday == 6:
         return (

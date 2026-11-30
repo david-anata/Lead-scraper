@@ -320,13 +320,48 @@ def test_outbound_audio_is_framed_for_twilio() -> None:
     assert base64.b64decode(frames[0]) == b"\xff" * 160
 
 
-def test_warehouse_is_quoted_exactly_and_late_saturday_has_an_option() -> None:
-    from voice.knowledge import building_facts, load_knowledge_text, published_rates
+def test_warehouse_is_quoted_exactly_and_late_saturday_is_hourly() -> None:
+    from voice.knowledge import (
+        SATURDAY_PAST_MIDNIGHT_LINE,
+        building_facts,
+        load_knowledge_text,
+        published_rates,
+    )
     from voice.screening import looks_like_solicitation
 
     warehouse = building_facts()["workspace"]["warehouse"]
     assert "$800" in warehouse and "$400" in warehouse
-    assert "$2 to $4" not in load_knowledge_text()
-    assert "day-and-a-half" in published_rates()["setup"]
+    knowledge = load_knowledge_text()
+    assert "$2 to $4" not in knowledge
+    spoken = SATURDAY_PAST_MIDNIGHT_LINE
+    setup = str(published_rates()["setup"])
+    assert spoken in setup
+    assert "not outside hours" in setup
+    assert "markets" in setup
+    assert "mainly hourly" in setup
+    assert "books the day-and-a-half" not in setup
+    assert "$3,000" not in setup
+    assert spoken in knowledge
+    assert "not outside hours" in knowledge
+    assert "usually for multi-day uses such as markets" in knowledge
+    assert "by booking the day-and-a-half option" not in knowledge
+    saturday = hours_guidance(date(2026, 12, 5), "party")
+    assert spoken in saturday
+    assert "not outside hours" in saturday
+    assert "day-and-a-half" in saturday
+    assert "markets" in saturday
+    sunday = hours_guidance(date(2026, 12, 6), "party")
+    assert spoken not in sunday
+    prompt = build_instructions(_session())
+    assert spoken in prompt
+    assert "not outside hours" in prompt
+    assert "markets" in prompt
+    late = reply_to_sms("How much if our Saturday party goes past midnight?")
+    assert spoken in late
+    assert "$" not in late
+    assert "day-and-a-half" not in late
+    hours = reply_to_sms("what are your hours")
+    assert "8:00 a.m. to midnight" in hours
+    assert spoken in hours
     assert looks_like_solicitation("We do FREE site previews. Reply STOP to opt-out")
     assert looks_like_solicitation("Join our text club! Reply Y for 20% OFF")

@@ -7,14 +7,16 @@ a date, invent a price, or say a booking is reserved.
 
 from __future__ import annotations
 
-from voice.knowledge import ADDRESS, PUBLISHED_EMAIL
+from voice.knowledge import ADDRESS, PUBLISHED_EMAIL, SATURDAY_PAST_MIDNIGHT_LINE
 from voice.screening import looks_like_solicitation
 
 
 RATES = (
     "Weekend and party Arena rental, plus 7.45% Utah tax: half day up to 6 hours $1,500; "
-    "full day over 6 hours $2,000; full day plus a half day $3,000; "
+    "full day over 6 hours $2,000; full day plus a half day $3,000 for multi-day uses such as markets; "
     "two full days $3,500. Weekday business events are priced by the team. "
+    "A Saturday Arena event that runs past midnight is within hours. "
+    f"{SATURDAY_PAST_MIDNIGHT_LINE} "
     "50% reserves the date after the agreement is signed "
     "and the payment clears. 50% is due before the event. No security deposit. "
     "You set up and reset the room inside the booked time. "
@@ -22,11 +24,19 @@ RATES = (
     "This text does not reserve a date."
 )
 
+LATE_SATURDAY = (
+    "A Saturday Arena event can run past midnight. That is within hours, not outside hours. "
+    f"{SATURDAY_PAST_MIDNIGHT_LINE} "
+    "This text does not reserve a date."
+)
+
 HOURS = (
     "Front desk and visitors: 9:00 a.m. to 4:00 p.m. "
     "Weekdays are for business events. "
     "Large events and parties are weekends only. "
-    "Saturday events may run 8:00 a.m. to midnight. "
+    "Saturday events may run 8:00 a.m. to midnight, and a Saturday Arena event can run past midnight. "
+    "That is within hours, not outside hours. "
+    f"{SATURDAY_PAST_MIDNIGHT_LINE} "
     "Sunday events may run 8:00 a.m. to 10:00 p.m. "
     "The building is closed on New Year's Eve. "
     "You set up and clean up inside the booked time. "
@@ -56,6 +66,16 @@ DEFAULT = (
 )
 
 
+def mentions_past_midnight(body: str) -> bool:
+    """True when a text is about an event continuing past midnight."""
+
+    folded = " ".join((body or "").casefold().replace("-", " ").split())
+    return any(
+        phrase in folded
+        for phrase in ("past midnight", "after midnight", "beyond midnight", "through midnight")
+    )
+
+
 def classify_sms(body: str) -> str:
     if looks_like_solicitation(body):
         return "spam"
@@ -73,8 +93,14 @@ def reply_to_sms(body: str) -> str:
         word in text for word in ("guard", "bouncer")
     ):
         return SECURITY
+    if mentions_past_midnight(text) and any(
+        word in text for word in ("price", "cost", "rate", "how much", "pricing", "quote", "charge")
+    ):
+        return LATE_SATURDAY
     if any(word in text for word in ("price", "cost", "rate", "how much", "pricing")):
         return RATES
+    if mentions_past_midnight(text):
+        return LATE_SATURDAY
     if any(word in text for word in ("hour", "open", "close", "what time")):
         return HOURS
     if any(word in text for word in ("address", "where", "parking", "located")):

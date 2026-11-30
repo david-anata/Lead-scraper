@@ -21,7 +21,14 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from voice.attribution import prefers_spanish
-from voice.knowledge import ADDRESS, PUBLISHED_EMAIL, RECOMMENDED_SECURITY_LINE, parse_iso_date
+from voice.knowledge import (
+    ADDRESS,
+    PUBLISHED_EMAIL,
+    RECOMMENDED_SECURITY_LINE,
+    SATURDAY_PAST_MIDNIGHT_LINE,
+    parse_iso_date,
+)
+from voice.sms_reply import mentions_past_midnight
 from voice.known_callers import apply_known_caller, first_name, looks_like_tenant_urgent
 from voice.lines import LineContext, normalize_phone, resolve_line
 from voice.screening import looks_like_emergency, looks_like_person_request, looks_like_solicitation
@@ -636,12 +643,19 @@ def _aside(inbound: str, state: dict[str, Any], session: CallSession) -> str:
     text = (inbound or "").casefold()
     if not text:
         return ""
+    if mentions_past_midnight(text):
+        return (
+            "A Saturday Arena event can run past midnight. That is within hours, not outside hours. "
+            f"{SATURDAY_PAST_MIDNIGHT_LINE} Nothing is reserved by text."
+        )
     if any(word in text for word in ("available", "availability", "open that", "is that open")):
         return "I can't confirm a date by text. The team will check it."
     if any(word in text for word in ("hour", "hours", "what time are you open", "when do you close")):
         return (
             "Front desk is 9:00 a.m. to 4:00 p.m. Saturday events may run 8:00 a.m. to midnight, "
-            "and Sunday events may run 8:00 a.m. to 10:00 p.m. You set up and clean up inside that time."
+            "and a Saturday Arena event can run past midnight. That is within hours. "
+            f"{SATURDAY_PAST_MIDNIGHT_LINE} "
+            "Sunday events may run 8:00 a.m. to 10:00 p.m. You set up and clean up inside that time."
         )
     return _price_reply(text, state.get("mode") or "", session)
 

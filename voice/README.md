@@ -401,6 +401,9 @@ order by calls desc;
   conversation until December 13, 2026.
 - Arena events are self-serve. The renter sets up and resets inside the booked
   time. There is no free teardown after Saturday midnight or Sunday 10:00 p.m.
+  A Saturday Arena event may run past midnight. That is within hours. It is
+  priced by the hours they need, and the team confirms the quote. The
+  day-and-a-half rate is for multi-day uses such as markets.
   Security staffing is never required. For a big party or a late night the
   assistant recommends it, because it helps the event get approved, and may
   ask once more if the caller hesitates. The answer is stored as
