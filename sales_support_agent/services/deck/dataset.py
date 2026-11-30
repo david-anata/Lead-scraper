@@ -1363,20 +1363,38 @@ def _build_search_insights(
         "copy_hits": [target["label"] for target in copy_targets if _copy_target_is_present(target, description_lc)],
         "copy_misses": [target["label"] for target in copy_targets if not _copy_target_is_present(target, description_lc)],
     }
-def split_finding_text(text: str, *, limit: int = 72) -> tuple[str, str]:
-    """Split a finding into a heading and a body on a sentence or word boundary."""
+def finding_title_and_body(text: str) -> tuple[str, str]:
+    """A short title and one complete sentence.
+
+    The body is the whole sentence. The title is a label, not the leftover
+    half of that sentence.
+    """
 
     cleaned = " ".join(str(text or "").split()).strip()
-    if len(cleaned) <= limit:
-        return cleaned, ""
-    window = cleaned[: limit + 1]
-    sentence = max(window.rfind(". "), window.rfind("! "), window.rfind("? "))
-    if sentence >= 24:
-        return cleaned[: sentence + 1].strip(), cleaned[sentence + 2 :].strip()
-    space = window.rfind(" ")
-    if space >= 12:
-        return cleaned[:space].strip(), cleaned[space + 1 :].strip()
-    return cleaned, ""
+    if not cleaned:
+        return "", ""
+    match = re.match(r"^(.+?[.!?])(?:\s|$)", cleaned)
+    body = match.group(1).strip() if match else cleaned
+    if body and body[-1] not in ".!?":
+        body = f"{body}."
+    year = re.search(r"\bsince\s+((?:18|19|20)\d{2})\b", body, re.IGNORECASE)
+    lowered = body.casefold()
+    if year:
+        title = f"Since {year.group(1)}"
+    elif "patent" in lowered:
+        title = "Patent protection"
+    elif "public catalog names" in lowered:
+        title = "Catalog breadth"
+    elif "launch page" in lowered:
+        title = "Launch page"
+    elif "review signal" in lowered:
+        title = "Review signal"
+    elif "search terms" in lowered:
+        title = "Search terms"
+    else:
+        words = body.rstrip(".!?").split()
+        title = " ".join(words[:3])
+    return title, body
 
 
 def _build_target_opportunities(

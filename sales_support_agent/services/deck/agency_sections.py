@@ -74,14 +74,12 @@ def render_case_studies_section(
 ) -> str:
     studies = case_studies_for_audience(audience)
     if not studies:
-        gap = (
-            B2B_CASE_STUDY_GAP
-            if str(audience or "").strip().lower() == "b2b"
-            else "The published case studies are a different audience from this catalog, so those results are left out."
-        )
+        if str(audience or "").strip().lower() == "b2b":
+            return ""
+        gap = "The published case studies are a different audience from this catalog, so those results are left out."
         return (
             '<section class="slide slide-proof" data-screen-label="09 Case studies">'
-            + _head("Case studies", "Brands that run on Anata", gap)
+            + _head("Case studies", "Brands that run on Anata", "Audience match")
             + f"<p>{_e(gap)}</p>"
             + "</section>"
         )
@@ -124,6 +122,7 @@ def render_offer_section(
     impact: str = "",
     include_trial: bool = True,
     lead_with_agency: bool = False,
+    audience_note: str = "",
 ) -> str:
     """Offer slide.
 
@@ -132,12 +131,14 @@ def render_offer_section(
     """
     if lead_with_agency:
         include_trial = False
-    from sales_support_agent.services.deck.formatting import DEFAULT_CUSTOM_OFFERS
-
-    agency = DEFAULT_CUSTOM_OFFERS[0]
     follow_up = next_follow_up_date(generated)
     follow_up_label = _e(follow_up.strftime("%A, %B %-d"))
-    follow_up_copy = _e(impact) if impact else "We review this analysis and your first sync together."
+    if impact:
+        follow_up_copy = _e(impact)
+    elif lead_with_agency:
+        follow_up_copy = _e("We review this plan and pick your launch products.")
+    else:
+        follow_up_copy = _e("We review this analysis and your first sync together.")
     booking_step = f"""
         <div class="next-step">
           <span class="num">Step {"3" if include_trial else "2"}</span>
@@ -176,11 +177,8 @@ def render_offer_section(
         if lead_with_agency:
             heading = _head(
                 "Offer and pricing",
-                f"Agency launch: {agency['title']}",
-                (
-                    f"{agency['description']} {agency['price_label']}: {agency['price']}. "
-                    f"{agency['commission_label']}: {agency['commission']}."
-                ),
+                "Agency launch",
+                "The terms for this launch are on the card.",
             )
         else:
             heading = _head(
@@ -190,9 +188,12 @@ def render_offer_section(
             )
         trial_step = ""
         follow_up_num = "1"
+    note = str(audience_note or "").strip()
+    note_html = f"<p>{_e(note)}</p>" if note else ""
     return f"""
     <section class="slide slide-offers" data-screen-label="10 Offer and pricing">
       {heading}
+      {note_html}
       <div class="offer-grid">{trial_card}{offer_cards_html}</div>
       <div class="next-steps">
         {trial_step}

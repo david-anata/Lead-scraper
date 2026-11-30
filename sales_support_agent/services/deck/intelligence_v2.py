@@ -728,19 +728,17 @@ def _offer(payload: dict[str, Any], urls: dict[str, str]) -> str:
         )
         body = (
             "<div class='plan-card'><p class='eyebrow'>Recommended</p>"
-            f"<h3>{_e(lead.get('title') or 'DFY')}</h3>{price_html}"
+            "<h3>Agency launch</h3>"
+            f"{price_html}"
             f"<p>{_e(lead.get('description') or '')}</p>"
             f"<a class='cta primary' href='{_e(urls['booking'])}' target='_blank' rel='noreferrer'>"
             f"{_e(lead.get('cta_text') or 'Schedule kickoff')}</a></div>"
         )
-        from sales_support_agent.services.deck.formatting import DEFAULT_CUSTOM_OFFERS
-
-        agency = DEFAULT_CUSTOM_OFFERS[0]
         return _slide(
             8,
             "offer",
             "Offer and pricing",
-            f"Agency launch: {lead.get('title') or agency['title']}",
+            "Agency launch",
             body,
             urls,
         )
@@ -800,7 +798,7 @@ def _next(urls: dict[str, str], generated: date, *, launch_mode: bool = False, a
     steps = (
         "<ol class='next'>"
         f"{first}"
-        f"<li><strong>Follow-up on {_e(follow_up.strftime('%A, %B %-d'))}</strong><p>We review this analysis and your first sync together.</p></li>"
+        f"<li><strong>Follow-up on {_e(follow_up.strftime('%A, %B %-d'))}</strong><p>{_e('We review this plan and pick your launch products.' if not_on_amazon else 'We review this analysis and your first sync together.')}</p></li>"
         f"<li><strong>Book a call</strong><p>Prefer to talk first? Pick a time that works.</p><a href='{_e(urls['booking'])}' target='_blank' rel='noreferrer'>Book a call</a></li>"
         "</ol>"
     )

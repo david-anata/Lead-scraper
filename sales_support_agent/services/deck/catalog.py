@@ -91,6 +91,7 @@ class CatalogProduct:
     readiness: int = 0
     channel: str = ""
     reasons: str = ""
+    vendor: str = ""
 
     def as_dict(self) -> dict[str, str]:
         payload = asdict(self)
@@ -189,6 +190,103 @@ def rank_catalog(products: tuple[CatalogProduct, ...] | list[CatalogProduct]) ->
         )
     )
     return tuple(scored)
+
+
+_GENERIC_TITLE_WORDS = frozenset(
+    {
+        "access",
+        "alarm",
+        "alarms",
+        "battery",
+        "bolt",
+        "box",
+        "brass",
+        "bulkhead",
+        "cargo",
+        "case",
+        "control",
+        "digital",
+        "door",
+        "drop",
+        "duty",
+        "enclosure",
+        "light",
+        "lock",
+        "locks",
+        "lok",
+        "magnetic",
+        "padlock",
+        "padlocks",
+        "protector",
+        "rotary",
+        "rugged",
+        "safe",
+        "safes",
+        "seal",
+        "seals",
+        "sensor",
+        "sensors",
+        "solar",
+        "steel",
+        "system",
+        "systems",
+        "tracker",
+        "trackers",
+        "trailer",
+        "truck",
+        "van",
+        "vehicle",
+        "weather",
+        "weatherproof",
+    }
+)
+
+
+def _brand_tokens(value: str) -> set[str]:
+    return {token for token in re.findall(r"[a-z0-9]+", str(value or "").casefold()) if len(token) > 2}
+
+
+def is_third_party_product(name: str, vendor: str = "", *, client_brand: str = "") -> bool:
+    """True when the vendor or the title names a brand other than the client.
+
+    A hyphenated product line and a generic product word stay. A leading
+    alphabetic brand that is not the client's brand is left out.
+    """
+
+    client = _brand_tokens(client_brand)
+    vendor_tokens = _brand_tokens(vendor)
+    if vendor_tokens and client and not (vendor_tokens & client):
+        return True
+    words = [word.strip("®™.,") for word in str(name or "").split() if word.strip("®™.,")]
+    if not words:
+        return False
+    word = words[0]
+    token = word.casefold()
+    if token in client or "-" in word or "–" in word or any(char.isdigit() for char in word):
+        return False
+    if len(token) < 4 or token in _GENERIC_TITLE_WORDS:
+        return False
+    letters = "".join(char for char in word if char.isalpha())
+    if letters.isupper():
+        return False
+    return bool(word[:1].isupper() and not word[1:].isupper())
+
+
+def without_third_party_products(products: tuple[Any, ...] | list[Any], client_brand: str) -> tuple[Any, ...]:
+    """Drop catalog rows whose vendor or title brand is not the client."""
+
+    kept = []
+    for product in products:
+        if isinstance(product, dict):
+            name = str(product.get("name") or "")
+            vendor = str(product.get("vendor") or "")
+        else:
+            name = str(getattr(product, "name", "") or "")
+            vendor = str(getattr(product, "vendor", "") or "")
+        if is_third_party_product(name, vendor, client_brand=client_brand):
+            continue
+        kept.append(product)
+    return tuple(kept)
 
 
 def brand_strengths(*, description: str, products: tuple[Any, ...] | list[Any]) -> list[str]:
@@ -373,6 +471,7 @@ def _from_shopify(origin: str, fetch: Fetch) -> list[CatalogProduct]:
             price = _money(str(variants[0].get("price") or ""))
         description = _clean(re.sub(r"<[^>]+>", " ", str(product.get("body_html") or "")))[:1500]
         url = f"{origin}/products/{handle}" if handle else origin
+        vendor = _clean(str(product.get("vendor") or ""))
         if name:
             found.append(
                 CatalogProduct(
@@ -382,6 +481,7 @@ def _from_shopify(origin: str, fetch: Fetch) -> list[CatalogProduct]:
                     price=price,
                     description=description[:240],
                     signal_text=description,
+                    vendor=vendor,
                 )
             )
     return found
@@ -411,6 +511,11 @@ def _woo_products(origin: str, payload: list) -> list[CatalogProduct]:
         price = _woo_price(prices)
         description = _clean(str(product.get("short_description") or product.get("description") or ""))[:1500]
         url = str(product.get("permalink") or "").strip() or origin
+        brands = product.get("brands") if isinstance(product.get("brands"), list) else []
+        vendor = ""
+        if brands and isinstance(brands[0], dict):
+            vendor = _clean(str(brands[0].get("name") or ""))
+        vendor = vendor or _clean(str(product.get("vendor") or ""))
         if name:
             found.append(
                 CatalogProduct(
@@ -420,6 +525,7 @@ def _woo_products(origin: str, payload: list) -> list[CatalogProduct]:
                     price=price,
                     description=description[:240],
                     signal_text=description,
+                    vendor=vendor,
                 )
             )
     return found

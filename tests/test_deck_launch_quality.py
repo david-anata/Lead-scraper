@@ -20,6 +20,7 @@ from sales_support_agent.services.deck.catalog import (
     brand_strengths,
     complete_sentences,
     gather_catalog,
+    is_third_party_product,
     named_product_title,
     resolve_public_site,
     score_amazon_readiness,
@@ -170,15 +171,29 @@ class CatalogAndCopyTests(unittest.TestCase):
         self.assertIn("The site cites patent protection.", strengths)
         self.assertIn("The public catalog names 3 products.", strengths)
 
-    def test_finding_split_stops_on_a_word(self) -> None:
-        from sales_support_agent.services.deck.dataset import split_finding_text
+    def test_finding_keeps_the_sentence_in_the_body(self) -> None:
+        from sales_support_agent.services.deck.dataset import finding_title_and_body
 
-        text = "The product already has a usable primary image, so launch creative can focus on sequencing and proof."
-        head, body = split_finding_text(text)
-        self.assertFalse(head.endswith("creati"))
-        self.assertFalse(body.startswith("ve"))
-        self.assertTrue(text.startswith(head))
-        self.assertEqual(text[len(head):].lstrip(), body)
+        text = "The Amazon launch page still needs a title, an image stack, and the offer written in the store's own words."
+        title, body = finding_title_and_body(text)
+        self.assertEqual(body, text)
+        self.assertNotEqual(title, text)
+        self.assertFalse(body.startswith(title))
+        self.assertTrue(body.endswith("."))
+        year_title, year_body = finding_title_and_body("The brand has operated since 1998.")
+        self.assertEqual(year_title, "Since 1998")
+        self.assertEqual(year_body, "The brand has operated since 1998.")
+
+    def test_third_party_brand_is_excluded(self) -> None:
+        self.assertTrue(
+            is_third_party_product("Othermaker PL320 Brass Padlock", client_brand="Example Brand")
+        )
+        self.assertTrue(
+            is_third_party_product("Cargo lock", vendor="Othermaker", client_brand="Example Brand")
+        )
+        self.assertFalse(is_third_party_product("Example Brand cargo lock", client_brand="Example Brand"))
+        self.assertFalse(is_third_party_product("TRUK-LOK truck bed lock", client_brand="Example Brand"))
+        self.assertFalse(is_third_party_product("Cargo lock", vendor="Example Brand", client_brand="Example Brand"))
 
     def test_internal_input_phrases_fail_the_gate(self) -> None:
         phrases = (
@@ -195,10 +210,7 @@ class CatalogAndCopyTests(unittest.TestCase):
     def test_b2b_catalog_without_matching_studies_says_so(self) -> None:
         from sales_support_agent.services.deck.agency_sections import render_case_studies_section
 
-        html = render_case_studies_section(audience="b2b")
-        self.assertIn("B2B launch would be a new account type for us.", html)
-        self.assertNotIn("SeroVital", html)
-        self.assertNotIn("case-studies/", html)
+        self.assertEqual(render_case_studies_section(audience="b2b"), "")
 
     def test_placeholder_and_duplicate_blocks_fail_the_gate(self) -> None:
         placeholder = assess_deck_content("<p>NO IMAGE AVAILABLE</p>")
@@ -343,12 +355,16 @@ class LaunchDeckTests(unittest.TestCase):
             warnings=(),
         )
 
-    def _generate(self, *, with_evidence: bool):
+    def _generate(self, *, with_evidence: bool, amazon_status: str = "absent"):
         from sales_support_agent.services.deck.amazon_presence import AmazonPresence
 
         session_factory = create_session_factory("sqlite:///:memory:")
         init_database(session_factory)
-        absent = AmazonPresence(status="absent", source="search", detail="No matching listing.")
+        absent = AmazonPresence(
+            status=amazon_status,
+            source="search" if amazon_status == "absent" else "unconfigured",
+            detail="No matching listing." if amazon_status == "absent" else "Amazon search is not configured.",
+        )
         with session_scope(session_factory) as session:
             service = DeckGenerationService(_build_settings(), session)
             service.product_research.enrich_target_product = lambda _target: self._hero()  # type: ignore[method-assign]
@@ -383,7 +399,14 @@ class LaunchDeckTests(unittest.TestCase):
         self.assertNotIn("DYI", visible)
         self.assertIn("DIY", story)
         self.assertIn("offer-card featured", html)
-        self.assertIn("Agency launch: DFY", html)
+        self.assertIn("Agency launch", html)
+        self.assertNotIn("DFY", visible)
+        self.assertNotIn("· Optional", html)
+        self.assertNotIn("· OPTIONAL", html)
+        self.assertIn("We review this plan and pick your launch products.", html)
+        self.assertEqual(html.count("B2B launch would be a new account type for us."), 1)
+        self.assertNotIn("slide-proof", html)
+        self.assertEqual(html.count("Our full agency service."), 1)
         self.assertNotIn("Start with the platform", html)
         self.assertNotIn("Sync, Analyze, Decide, Act, Confirm", html)
         self.assertIn("The brand has operated since 1998.", html)
@@ -406,9 +429,10 @@ class LaunchDeckTests(unittest.TestCase):
             "no competitor metrics",
         ):
             self.assertNotIn(phrase, visible_copy)
-        featured = html.split("offer-card featured", 1)[1][:400]
-        self.assertIn("DFY", featured)
+        featured = html.split("offer-card featured", 1)[1][:500]
+        self.assertIn("Agency launch", featured)
         self.assertIn("$3,000", featured)
+        self.assertNotIn(">DFY<", featured)
         self.assertNotIn("Start the free 14-day trial and connect Amazon", html)
         self.assertNotIn("Anata Intelligence · Free 14-day trial", html)
         self.assertEqual(html.count("Simplify the above-the-fold value proposition"), 1)
@@ -430,7 +454,30 @@ class LaunchDeckTests(unittest.TestCase):
         _result, summary = self._generate(with_evidence=True)
         html = str(summary.get("deck_html") or "")
         self.assertNotIn("SeroVital", html)
-        self.assertIn("B2B launch would be a new account type for us.", html)
+        self.assertEqual(html.count("B2B launch would be a new account type for us."), 1)
+
+    def test_unconfirmed_amazon_absence_is_not_claimed(self) -> None:
+        _result, summary = self._generate(with_evidence=True, amazon_status="unknown")
+        html = str(summary.get("deck_html") or "")
+        self.assertNotIn("is not an Amazon seller", html)
+        self.assertNotIn("not an Amazon seller", html)
+
+    def test_confirmed_absence_names_it_and_no_sentence_repeats(self) -> None:
+        _result, summary = self._generate(with_evidence=True, amazon_status="absent")
+        html = str(summary.get("deck_html") or "")
+        self.assertIn("is not an Amazon seller", html)
+        visible = re.sub(r"<style\b[^>]*>.*?</style>", " ", html, flags=re.I | re.S)
+        visible = re.sub(r"<script\b[^>]*>.*?</script>", " ", visible, flags=re.I | re.S)
+        visible = re.sub(r'<aside class="rail".*?</aside>', " ", visible, flags=re.I | re.S)
+        texts = re.findall(r">(.*?)<", visible, flags=re.S)
+        seen: dict[str, int] = {}
+        for raw in texts:
+            sentence = re.sub(r"\s+", " ", raw).strip()
+            if len(sentence) < 40:
+                continue
+            seen[sentence] = seen.get(sentence, 0) + 1
+        repeated = [sentence for sentence, count in seen.items() if count > 1]
+        self.assertEqual(repeated, [])
 
     def test_stored_follow_up_date_changes_only_in_the_response(self) -> None:
         from tests.test_deck_generator import DeckRoutingTests

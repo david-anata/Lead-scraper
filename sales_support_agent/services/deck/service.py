@@ -1102,6 +1102,12 @@ class DeckGenerationService:
             if inferred_brand:
                 target_brand = inferred_brand
         target_brand = clean_strategy_brand(target_brand) or target_brand
+        if catalog_products and target_brand:
+            from sales_support_agent.services.deck.catalog import apply_catalog_to_hero, without_third_party_products
+
+            catalog_products = without_third_party_products(catalog_products, target_brand)
+            if catalog_products:
+                hero_product = apply_catalog_to_hero(hero_product, catalog_products)
         short_name = _deck_short_name(
             title=display_title or target_title,
             brand=target_brand,
@@ -1930,9 +1936,10 @@ class DeckGenerationService:
             _brand_facts.append(f"<li>Price on the site: {html.escape(_brand_price)}</li>")
         if _brand_type:
             _brand_facts.append(f"<li>Product type on the site: {html.escape(_brand_type)}</li>")
+        _store_link = ""
         if _brand_source:
-            _brand_facts.append(
-                f'<li><a href="{html.escape(_brand_source, quote=True)}">Store page</a></li>'
+            _store_link = (
+                f'<p class="store-link"><a href="{html.escape(_brand_source, quote=True)}">Store page</a></p>'
             )
         for item in dataset.deck_payload.get("amazon_listings") or []:
             if not isinstance(item, dict):
@@ -1971,6 +1978,7 @@ class DeckGenerationService:
                             "title": _catalog_name,
                             "image_url": _catalog_image,
                             "meta": _catalog_meta,
+                            "wrap_title": True,
                         }
                     )
                 )
@@ -1991,7 +1999,9 @@ class DeckGenerationService:
             '<p class="eyebrow">From the store</p>'
             f'<h2 class="slide-title">{html.escape(_brand_heading)}</h2></div>'
             '<p class="caption">From the brand site.</p></header>'
-            f'{_brand_copy}{_catalog_html}<ul class="cklist">{"".join(_brand_facts)}</ul></section>'
+            f'{_brand_copy}{_catalog_html}'
+            + (f'<ul class="cklist">{"".join(_brand_facts)}</ul>' if _brand_facts else "")
+            + f"{_store_link}</section>"
         )
         comparison_mode = str(target.get("comparison_mode", "") or "")
         launch_mode = comparison_mode == "concept_only"
@@ -2009,31 +2019,7 @@ class DeckGenerationService:
         else:
             target_reference_label = _target_reference_label(target)
         recommended_plan_html = ""
-        if include_recommended_plan:
-            # Trial card and trial next step render only when the selected
-            # offer includes a trial. A custom Agency fee does not.
-            from sales_support_agent.services.deck.agency_sections import render_offer_section
-            from sales_support_agent.services.deck.intelligence_v2 import resolve_cta_urls
-
-            _lead_with_agency = _amazon_presence == "absent"
-            from sales_support_agent.services.deck.formatting import _card_includes_trial
-
-            _ordered_offers = list(offer_cards)
-            if _lead_with_agency:
-                _agency_cards = [card for card in _ordered_offers if not _card_includes_trial(card)]
-                _other_cards = [card for card in _ordered_offers if _card_includes_trial(card)]
-                _ordered_offers = _agency_cards + _other_cards
-            offer_html = "".join(
-                _render_offer_card(card, featured=bool(_lead_with_agency and index == 0))
-                for index, card in enumerate(_ordered_offers)
-            )
-            recommended_plan_html = render_offer_section(
-                offer_cards_html=offer_html,
-                urls=resolve_cta_urls(self.settings),
-                generated=datetime.now(timezone.utc).date(),
-                include_trial=_include_trial and not _lead_with_agency,
-                lead_with_agency=_lead_with_agency,
-            )
+        _lead_with_agency = _amazon_presence == "absent"
         from sales_support_agent.services.deck.agency_sections import (
             render_case_studies_section,
             render_methodology_section,
@@ -2054,11 +2040,44 @@ class DeckGenerationService:
             str(payload.get("category_label") or ""),
             _audience_text,
         )
-        case_studies_html = render_case_studies_section(
-            case_study_url,
-            include_trial=_include_trial,
-            audience=_case_audience,
-        )
+        from sales_support_agent.services.deck.intelligence_v2 import B2B_CASE_STUDY_GAP, case_studies_for_audience
+
+        _b2b_without_studies = _case_audience == "b2b" and not case_studies_for_audience("b2b")
+        if _b2b_without_studies:
+            case_studies_html = ""
+            _audience_note = B2B_CASE_STUDY_GAP
+        else:
+            case_studies_html = render_case_studies_section(
+                case_study_url,
+                include_trial=_include_trial,
+                audience=_case_audience,
+            )
+            _audience_note = ""
+        if include_recommended_plan:
+            from sales_support_agent.services.deck.agency_sections import render_offer_section
+            from sales_support_agent.services.deck.formatting import _card_includes_trial
+            from sales_support_agent.services.deck.intelligence_v2 import resolve_cta_urls
+
+            _ordered_offers = list(offer_cards)
+            if _lead_with_agency:
+                _agency_cards = [card for card in _ordered_offers if not _card_includes_trial(card)]
+                _other_cards = [card for card in _ordered_offers if _card_includes_trial(card)]
+                _ordered_offers = _agency_cards + _other_cards
+            offer_html = "".join(
+                _render_offer_card(
+                    {**card, "title": "Agency launch"} if _lead_with_agency and index == 0 else card,
+                    featured=bool(_lead_with_agency and index == 0),
+                )
+                for index, card in enumerate(_ordered_offers)
+            )
+            recommended_plan_html = render_offer_section(
+                offer_cards_html=offer_html,
+                urls=resolve_cta_urls(self.settings),
+                generated=datetime.now(timezone.utc).date(),
+                include_trial=_include_trial and not _lead_with_agency,
+                lead_with_agency=_lead_with_agency,
+                audience_note=_audience_note,
+            )
         target_brand_display = str(target.get("brand_name") or target.get("brand") or "Prospect brand").strip()
         cover_title = _trim_text(_clean_listing_title(str(target.get("title", "") or title)), 40)
 
@@ -2367,14 +2386,9 @@ class DeckGenerationService:
                 return str(first.get("title") or first.get("label") or default), str(first.get("description") or first.get("body") or "")
             if hasattr(first, "title") and hasattr(first, "description"):
                 return str(getattr(first, "title", "") or default), str(getattr(first, "description", "") or "")
-            text = str(first)
-            for sep in (" — ", " - ", ": "):
-                if sep in text and len(text.split(sep, 1)[0]) <= 72:
-                    h, b = text.split(sep, 1)
-                    return h.strip(), b.strip()
-            from sales_support_agent.services.deck.dataset import split_finding_text
+            from sales_support_agent.services.deck.dataset import finding_title_and_body
 
-            return split_finding_text(text)
+            return finding_title_and_body(str(first))
 
         _strength_h, _strength_b = _first_text(target_strengths, "Strong fundamentals")
         _gap_h, _gap_b = _first_text(target_gaps, "Coverage gaps")
@@ -2397,7 +2411,7 @@ class DeckGenerationService:
         else:
             _h2, _b2 = _first_text(
                 target_gaps[1:] if len(target_gaps) > 1 else [],
-                "Market entry is the unlock" if launch_mode else "Listing optimization is the unlock",
+                "Market entry" if launch_mode else "Listing page",
             )
             _findings_html_parts.append(
                 _finding_card(
@@ -2587,39 +2601,32 @@ class DeckGenerationService:
             "How Anata Intelligence turns marketplace data into actions every day, with human approval on higher-risk changes.",
             ["5-step loop", "Daily work", "Approval guardrails"],
         )
-        _div_proof = _section_divider(
-            "sec-09", "09", "Section · Case studies",
-            "Brands that run on Anata",
-            (
-                "Published client results for the same audience."
-                if _case_audience == "consumer"
-                else "B2B launch would be a new account type for us."
-            ),
-            ["Client results", "Published sources"] if _case_audience == "consumer" else ["Audience match"],
-        )
+        if _b2b_without_studies:
+            _div_proof = ""
+        else:
+            _div_proof = _section_divider(
+                "sec-09", "09", "Section · Case studies",
+                "Brands that run on Anata",
+                "Published client results for the same audience.",
+                ["Client results", "Published sources"],
+            )
         if include_recommended_plan and _lead_with_agency:
-            from sales_support_agent.services.deck.formatting import DEFAULT_CUSTOM_OFFERS
-
-            _agency = DEFAULT_CUSTOM_OFFERS[0]
             _div_offers = _section_divider(
-                "sec-10", "10", "Section · Offer & pricing · Optional",
-                f"Agency launch: {_agency['title']}",
-                (
-                    f"{_agency['description']} {_agency['price_label']}: {_agency['price']}. "
-                    f"{_agency['commission_label']}: {_agency['commission']}."
-                ),
+                "sec-10", "10", "Section · Offer and pricing",
+                "Agency launch",
+                "Pick the launch products, then schedule kickoff.",
                 ["Agency launch", "Next steps"],
             )
         elif include_recommended_plan and _include_trial:
             _div_offers = _section_divider(
-                "sec-10", "10", "Section · Offer & pricing · Optional",
+                "sec-10", "10", "Section · Offer and pricing",
                 "Start with the platform. Add people when you want them.",
                 "A free 14-day trial, then plans from $99/mo. Add Anata's operators for done-for-you execution.",
                 ["Free 14-day trial", "Operator add-ons", "Next steps"],
             )
         elif include_recommended_plan:
             _div_offers = _section_divider(
-                "sec-10", "10", "Section · Offer & pricing · Optional",
+                "sec-10", "10", "Section · Offer and pricing",
                 "Selected engagement",
                 "The commercial terms below are the offer selected for this brand.",
                 ["Selected offer", "Next steps"],

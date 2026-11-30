@@ -695,14 +695,16 @@ def _render_gallery_card(item: dict[str, Any]) -> str:
     media = (
         f"<img src='{html.escape(image_url)}' alt='{html.escape(str(item.get('title', 'Listing image')))}' />"
     )
-    title = html.escape(_trim_text(str(item.get("title", "")), 40))
+    raw_title = str(item.get("title", "") or "")
+    title = html.escape(raw_title if item.get("wrap_title") else _trim_text(raw_title, 40))
+    name_class = "n wrap" if item.get("wrap_title") else "n"
     subtitle = html.escape(str(item.get("subtitle", "")))
     meta = html.escape(str(item.get("meta", "")))
     return (
         "<article class='gallery-item'>"
         f"<div class='pic'>{media}</div>"
         "<div class='meta'>"
-        f"<span class='n'>{title}</span>"
+        f"<span class='{name_class}'>{title}</span>"
         + (f"<div>{subtitle}</div>" if subtitle else "")
         + (f"<div class='muted small'>{meta}</div>" if meta else "")
         + "</div>"
