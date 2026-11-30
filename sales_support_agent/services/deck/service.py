@@ -1071,6 +1071,16 @@ class DeckGenerationService:
             keyword_phrases=_all_keyword_phrases,
         )
 
+        _niche_brand = " ".join(
+            part
+            for part in (
+                explicit_brand,
+                hero_product.brand_name,
+                parsed_target.get("brand_name", ""),
+            )
+            if str(part or "").strip()
+        )
+        _niche_domain = hero_product.source_url or parsed_target.get("source_url", "")
         search_insights = _build_search_insights(
             title=hero_product.title or parsed_target["product_name"],
             description=hero_product.description,
@@ -1078,6 +1088,8 @@ class DeckGenerationService:
             cerebro_report=cerebro_report,
             word_frequency_report=word_frequency_report,
             category_label=resolved_category_label,
+            brand_name=_niche_brand,
+            domain=_niche_domain,
         )
         target_title = _preferred_target_title(
             hero_product.title,
@@ -1172,6 +1184,7 @@ class DeckGenerationService:
             target_title=display_title,
             target_listed=_target_listed,
             reference_text=niche_reference,
+            domain=_niche_domain,
         )
         _category_text = " ".join(part for part in (resolved_category_label, category_label or "", display_title) if part)
         cro_recommendations = _build_cro_recommendations(target_row, primary_competitors, category_text=_category_text)
@@ -1198,6 +1211,8 @@ class DeckGenerationService:
             cerebro_report,
             target_listed=_target_listed,
             reference_text=niche_reference,
+            brand_name=_niche_brand,
+            domain=_niche_domain,
         )
         if len(keyword_rows) <= 1 and xray_report.market_evidence_sufficient:
             from sales_support_agent.services.deck.dataset import _build_observed_marketplace_keyword_rows

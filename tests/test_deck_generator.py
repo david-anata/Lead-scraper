@@ -2180,6 +2180,41 @@ class CategoryAwareCopyTests(unittest.TestCase):
         )
         self.assertEqual(kept, ["beaded earrings", "hoop earrings"])
 
+    def test_brand_tokens_are_not_required_settings(self) -> None:
+        from sales_support_agent.services.deck.dataset import niche_keyword_phrases
+
+        kept = niche_keyword_phrases(
+            ["door locks", "security door locks", "padlock"],
+            reference_text="Acme Security Door Locks",
+            brand_name="Acme",
+            domain="https://acme-security.example",
+        )
+        self.assertEqual(kept, ["door locks", "security door locks"])
+        # The brand itself is a setting word. Strip it before requiring a setting.
+        branded_setting = niche_keyword_phrases(
+            ["door locks", "trailer door lock"],
+            reference_text="Trailer Co Security Door Locks",
+            brand_name="Trailer Co",
+            domain="https://trailerco.com",
+        )
+        self.assertIn("door locks", branded_setting)
+
+    def test_a_real_setting_still_drops_a_neighbouring_niche(self) -> None:
+        from sales_support_agent.services.deck.dataset import niche_keyword_phrases
+
+        kept = niche_keyword_phrases(
+            [
+                "door locks for front door",
+                "door safety locks from inside",
+                "semi trailer door lock",
+                "truck door lock",
+            ],
+            reference_text="Semi trailer and truck door locks (Amazon US search: semi trailer door lock)",
+            brand_name="Babaco Alarm Systems",
+            domain="https://babaco.com",
+        )
+        self.assertEqual(kept, ["semi trailer door lock", "truck door lock"])
+
     def test_ingredient_wording_only_for_ingredient_categories(self) -> None:
         from sales_support_agent.services.deck.dataset import _build_cro_recommendations, _build_creative_recommendations
 

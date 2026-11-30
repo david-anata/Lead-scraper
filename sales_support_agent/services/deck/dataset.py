@@ -591,11 +591,20 @@ def _build_keyword_rows(
     *,
     target_listed: bool = True,
     reference_text: str = "",
+    brand_name: str = "",
+    domain: str = "",
 ) -> list[list[str]]:
     if cerebro_report and cerebro_report.keywords:
         keywords = list(cerebro_report.keywords)
         if reference_text.strip() and not target_listed:
-            allowed = set(niche_keyword_phrases([item.phrase for item in keywords], reference_text=reference_text))
+            allowed = set(
+                niche_keyword_phrases(
+                    [item.phrase for item in keywords],
+                    reference_text=reference_text,
+                    brand_name=brand_name,
+                    domain=domain,
+                )
+            )
             keywords = [item for item in keywords if item.phrase in allowed]
             keywords.sort(key=lambda item: (-(item.search_volume or 0), item.phrase.lower()))
         if target_listed:
@@ -621,7 +630,14 @@ def _build_keyword_rows(
         return []
     keyword_list = list(keyword_report.keywords)
     if reference_text.strip() and not target_listed:
-        allowed = set(niche_keyword_phrases([item.phrase for item in keyword_list], reference_text=reference_text))
+        allowed = set(
+            niche_keyword_phrases(
+                [item.phrase for item in keyword_list],
+                reference_text=reference_text,
+                brand_name=brand_name,
+                domain=domain,
+            )
+        )
         keyword_list = [item for item in keyword_list if item.phrase in allowed]
     rows = [["Keyword", "Search volume", "Sales", "Competing products", "Title density"]]
     for keyword in keyword_list[:10]:
@@ -693,6 +709,7 @@ def _build_seo_recommendations(
     target_title: str,
     target_listed: bool = True,
     reference_text: str = "",
+    domain: str = "",
 ) -> list[str]:
     branded_reference = _brand_product_reference(brand_name)
     cleaned_title = _trim_text(_clean_listing_title(target_title), 60) or branded_reference
@@ -709,7 +726,12 @@ def _build_seo_recommendations(
     if keyword_report and keyword_report.keywords:
         keyword_phrases = [keyword.phrase.strip() for keyword in keyword_report.keywords[:10] if keyword.phrase.strip()]
         if reference_text.strip():
-            keyword_phrases = niche_keyword_phrases(keyword_phrases, reference_text=reference_text)
+            keyword_phrases = niche_keyword_phrases(
+                keyword_phrases,
+                reference_text=reference_text,
+                brand_name=brand_name,
+                domain=domain,
+            )
         title_misses = [phrase for phrase in keyword_phrases if phrase.lower() not in cleaned_title.lower()]
         copy_misses = [target["label"] for target in _build_copy_targets(keyword_phrases, keyword_report=keyword_report, word_frequency_report=None)]
     recommendations = [
@@ -725,7 +747,12 @@ def _build_seo_recommendations(
     elif cerebro_report and cerebro_report.keywords:
         cerebro_phrases = [item.phrase for item in cerebro_report.keywords if item.phrase]
         if reference_text.strip():
-            cerebro_phrases = niche_keyword_phrases(cerebro_phrases, reference_text=reference_text) or cerebro_phrases
+            cerebro_phrases = niche_keyword_phrases(
+                cerebro_phrases,
+                reference_text=reference_text,
+                brand_name=brand_name,
+                domain=domain,
+            ) or cerebro_phrases
         top_phrase = cerebro_phrases[0]
         top_term = next(item for item in cerebro_report.keywords if item.phrase == top_phrase)
         if target_listed:
@@ -1226,11 +1253,13 @@ _AUDIENCE_TOKENS = frozenset(
     "women woman womens men mens man girl girls boy boys kid kids teen teens adult adults "
     "baby babies toddler toddlers unisex lady ladies gift gifts".split()
 )
-# Head nouns that show up in neighbouring niches. They do not prove a keyword
-# belongs to this category once the category names a more specific setting.
-_GENERIC_NICHE_HEADS = frozenset(
-    "door doors lock locks locking security product products item items hardware".split()
-)
+# A setting is required only when one of these context words is actually in
+# the reference. A leftover brand token such as "acme" is not a setting.
+_SETTING_CONTEXT_TOKENS = frozenset({
+    "trailer", "semi", "truck", "rv", "front", "home", "car",
+    "vehicle", "cargo", "indoor", "outdoor", "garage", "bedroom",
+    "residential", "automotive", "marine", "boat",
+})
 
 
 def _niche_tokens(text: str) -> set[str]:
@@ -1243,7 +1272,49 @@ def keyword_relevance(phrase: str, *, reference_text: str) -> int:
     return len(_niche_tokens(phrase) & _niche_tokens(reference_text))
 
 
-def niche_keyword_phrases(phrases: list[str], *, reference_text: str) -> list[str]:
+def _identity_tokens(*values: str) -> set[str]:
+    """Tokens from a brand name or a store domain, including short stems.
+
+    ``rv-locks.com`` contributes ``rv`` so a domain cannot become a required
+    setting on its own. The registrable label is used, not the TLD.
+    """
+
+    tokens: set[str] = set()
+    for value in values:
+        text = str(value or "").strip()
+        if not text:
+            continue
+        if "://" in text or text.lower().startswith("www.") or ("." in text and " " not in text):
+            parsed = urlparse(text if "://" in text else f"https://{text}")
+            host = (parsed.hostname or "").removeprefix("www.")
+            text = host.split(".")[0] if host else text
+        for tok in re.findall(r"[a-z0-9]+", text.lower()):
+            if len(tok) < 2:
+                continue
+            tokens.add(tok)
+            if tok.endswith("s") and len(tok) > 3:
+                tokens.add(tok[:-1])
+    return tokens
+
+
+def _setting_tokens(text: str) -> set[str]:
+    """Known context words in ``text``, including short ones such as ``rv``."""
+
+    found: set[str] = set()
+    for tok in re.findall(r"[a-z0-9]+", (text or "").lower()):
+        stem = tok[:-1] if tok.endswith("s") and len(tok) > 3 else tok
+        if stem in _SETTING_CONTEXT_TOKENS:
+            found.add(stem)
+    return found
+
+
+def niche_keyword_phrases(
+    phrases: list[str],
+    *,
+    reference_text: str,
+    brand_name: str = "",
+    domain: str = "",
+) -> list[str]:
     """Keywords specific to this listing's niche, in their original order.
 
     A keyword is on-niche when it shares at least two meaningful words with
@@ -1252,21 +1323,24 @@ def niche_keyword_phrases(phrases: list[str], *, reference_text: str) -> list[st
     earrings" stay, "statement earrings" and "feather earrings" go.
     Falls back to ``relevant_keyword_phrases`` when the reference is too thin
     to judge (fewer than three meaningful words).
+
+    A setting word (trailer, truck, front, home, and the rest of
+    ``_SETTING_CONTEXT_TOKENS``) is required only when that word remains in
+    the reference after the brand and store domain are removed. With no
+    setting left, brand leftovers such as "acme" do not filter anything.
     """
 
     reference = _niche_tokens(reference_text)
     if len(reference) < 3:
         return relevant_keyword_phrases(phrases, reference_text=reference_text)
-    # Door/lock/security match almost every home-hardware keyword. When the
-    # category also names a setting (trailer, truck, semi), a keyword has to
-    # share that setting. "door locks for front door" then drops.
-    distinctive = reference - _GENERIC_NICHE_HEADS
+    identity = _identity_tokens(brand_name, domain)
+    required_setting = _setting_tokens(reference_text) - identity
     kept = []
     for phrase in phrases:
         tokens = _niche_tokens(phrase)
         if not tokens:
             continue
-        if distinctive and not (tokens & distinctive):
+        if required_setting and not (_setting_tokens(phrase) & required_setting):
             continue
         if len(tokens & reference) >= min(2, len(tokens)):
             kept.append(phrase)
@@ -1378,6 +1452,8 @@ def _build_search_insights(
     word_frequency_report: WordFrequencyReport | None,
     category_label: str = "",
     reference_text: str = "",
+    brand_name: str = "",
+    domain: str = "",
 ) -> dict[str, list[str]]:
     # PR48: filter the candidate keyword pool by category relevance BEFORE
     # computing hits/misses. Without this, high-volume but off-category terms
@@ -1397,7 +1473,12 @@ def _build_search_insights(
     # should not be told to add "statement earrings" or "feather earrings".
     niche_reference = " ".join(part for part in (reference_text or title, category_label) if part)
     if niche_reference.strip():
-        keywords = niche_keyword_phrases(keywords, reference_text=niche_reference)
+        keywords = niche_keyword_phrases(
+            keywords,
+            reference_text=niche_reference,
+            brand_name=brand_name,
+            domain=domain,
+        )
     keywords = keywords[:10]
     title_lc = _clean_listing_title(title).lower()
     description_lc = _clean_listing_title(description).lower()
@@ -1411,7 +1492,14 @@ def _build_search_insights(
     if category_buckets:
         copy_targets = [t for t in copy_targets if _phrase_is_category_relevant(str(t.get("label", "")), category_buckets)]
     if niche_reference.strip():
-        on_niche = set(niche_keyword_phrases([str(t.get("label", "")) for t in copy_targets], reference_text=niche_reference))
+        on_niche = set(
+            niche_keyword_phrases(
+                [str(t.get("label", "")) for t in copy_targets],
+                reference_text=niche_reference,
+                brand_name=brand_name,
+                domain=domain,
+            )
+        )
         copy_targets = [t for t in copy_targets if str(t.get("label", "")) in on_niche]
     return {
         "title_hits": [phrase for phrase in keywords if phrase.lower() in title_lc],
