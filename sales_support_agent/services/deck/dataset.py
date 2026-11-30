@@ -59,6 +59,7 @@ from sales_support_agent.services.deck.formatting import (  # noqa: F401
     _title_token_set,
     _trim_text,
     _variant_tokens,
+    usable_product_title,
 )
 
 
@@ -234,8 +235,10 @@ def _build_target_snapshot_text(
         )
     if amazon_status == "present" or comparison_mode == "existing_seller":
         return "Rating, reviews, and image counts are taken from the live Amazon listings."
-    site_line = f"{_brand_product_reference(brand_name)} is described from its own site."
-    return site_line
+    named = usable_product_title(hero_product.title or target_title, brand=brand_name)
+    if named:
+        return f"{named} is on the brand store."
+    return f"{brand_name} sells on its own site."
 def _build_market_summary(
     brand_name: str,
     xray_report: Helium10XrayReport,
@@ -246,14 +249,25 @@ def _build_market_summary(
             xray_report.market_evidence_reason
             or "The comparison set needs review before market claims can be shown."
         )
-    lead_keyword = keyword_report.keywords[0].phrase if keyword_report and keyword_report.keywords else "the niche"
+    lead_keyword = keyword_report.keywords[0].phrase if keyword_report and keyword_report.keywords else ""
     search_volume = keyword_report.top_search_volume if keyword_report and keyword_report.top_search_volume else None
-    search_text = f" The leading search term in the current dataset is {lead_keyword} with {search_volume:,} monthly searches." if search_volume else ""
+    search_text = f" The leading search term in the current dataset is {lead_keyword} with {search_volume:,} monthly searches." if search_volume and lead_keyword else ""
     return (
-        f"The current {lead_keyword} market shows {xray_report.search_results_count} comparable listings and "
+        f"{_market_subject(lead_keyword)} shows {xray_report.search_results_count} comparable listings and "
         f"{_label_money_value(xray_report.total_revenue)} in 30-day competitor revenue across the visible market set."
         f"{search_text}"
     )
+
+
+def _market_subject(lead_keyword: str) -> str:
+    """'The current niche market', never 'The current the niche market'."""
+
+    lead = re.sub(r"\s+", " ", str(lead_keyword or "")).strip()
+    if not lead or lead.lower() in {"the niche", "niche", "this category", "the category"}:
+        return "The current niche market"
+    if lead.lower().startswith("the "):
+        lead = lead[4:].strip()
+    return f"The current {lead} market"
 def _build_executive_summary(
     target_title: str,
     brand_name: str,
@@ -525,30 +539,43 @@ def _build_cerebro_metric_cards(
     cerebro_report: Helium10CerebroReport | None,
     word_frequency_report: WordFrequencyReport | None,
     target_asin: str = "",
+    *,
+    target_listed: bool = True,
 ) -> list[dict[str, str]]:
     cards: list[dict[str, str]] = []
     if cerebro_report:
         compared = _compared_asin_count(list(cerebro_report.competitor_asins), target_asin)
-        comparison_phrase = _asin_comparison_phrase(compared)
-        cards.extend(
-            [
+        if target_listed:
+            comparison_phrase = _asin_comparison_phrase(compared)
+            cards.extend(
+                [
+                    {
+                        "label": "Top-20 impression proxy",
+                        "value": _label_integer(cerebro_report.impression_proxy),
+                        "meta": "Summed search volume where the target ranks 1-20 in the Cerebro set",
+                    },
+                    {
+                        "label": "Tracked ranking keywords",
+                        "value": _label_integer(cerebro_report.top_20_ranked_keywords),
+                        "meta": "Keywords where the target currently ranks inside positions 1-20",
+                    },
+                    {
+                        "label": comparison_phrase,
+                        "value": _label_integer(compared),
+                        "meta": "ASIN columns compared against the target listing",
+                    },
+                ]
+            )
+        else:
+            # Position (Rank) belongs to a competitor column when the prospect
+            # has no Amazon listing. Do not present those ranks as the target's.
+            cards.append(
                 {
-                    "label": "Top-20 impression proxy",
-                    "value": _label_integer(cerebro_report.impression_proxy),
-                    "meta": "Summed search volume where the target ranks 1-20 in the Cerebro set",
-                },
-                {
-                    "label": "Tracked ranking keywords",
-                    "value": _label_integer(cerebro_report.top_20_ranked_keywords),
-                    "meta": "Keywords where the target currently ranks inside positions 1-20",
-                },
-                {
-                    "label": comparison_phrase,
-                    "value": _label_integer(compared),
-                    "meta": "ASIN columns compared against the target listing",
-                },
-            ]
-        )
+                    "label": f"{_label_integer(len(cerebro_report.competitor_asins))} competitor ASINs",
+                    "value": _label_integer(len(cerebro_report.competitor_asins)),
+                    "meta": "Cerebro columns from other listings. This prospect has no Amazon rank yet.",
+                }
+            )
     if word_frequency_report:
         cards.append(
             {
@@ -561,24 +588,43 @@ def _build_cerebro_metric_cards(
 def _build_keyword_rows(
     keyword_report: Helium10KeywordReport | None,
     cerebro_report: Helium10CerebroReport | None,
+    *,
+    target_listed: bool = True,
+    reference_text: str = "",
 ) -> list[list[str]]:
     if cerebro_report and cerebro_report.keywords:
-        rows: list[list[str]] = [["Keyword", "Search volume", "Keyword sales", "Target rank", "Impression proxy"]]
-        for keyword in cerebro_report.keywords[:10]:
-            rows.append(
-                [
-                    keyword.phrase,
-                    _label_integer(keyword.search_volume),
-                    _label_integer(keyword.keyword_sales),
-                    _label_integer(keyword.target_rank),
-                    _label_integer(keyword.target_impression_proxy),
-                ]
-            )
-        return rows
+        keywords = list(cerebro_report.keywords)
+        if reference_text.strip() and not target_listed:
+            allowed = set(niche_keyword_phrases([item.phrase for item in keywords], reference_text=reference_text))
+            keywords = [item for item in keywords if item.phrase in allowed]
+            keywords.sort(key=lambda item: (-(item.search_volume or 0), item.phrase.lower()))
+        if target_listed:
+            rows: list[list[str]] = [["Keyword", "Search volume", "Keyword sales", "Target rank", "Impression proxy"]]
+        else:
+            rows = [["Keyword", "Search volume", "Keyword sales"]]
+        for keyword in keywords[:10]:
+            row = [
+                keyword.phrase,
+                _label_integer(keyword.search_volume),
+                _label_integer(keyword.keyword_sales),
+            ]
+            if target_listed:
+                row.extend(
+                    [
+                        _label_integer(keyword.target_rank),
+                        _label_integer(keyword.target_impression_proxy),
+                    ]
+                )
+            rows.append(row)
+        return rows if len(rows) > 1 else []
     if not keyword_report or not keyword_report.keywords:
         return []
+    keyword_list = list(keyword_report.keywords)
+    if reference_text.strip() and not target_listed:
+        allowed = set(niche_keyword_phrases([item.phrase for item in keyword_list], reference_text=reference_text))
+        keyword_list = [item for item in keyword_list if item.phrase in allowed]
     rows = [["Keyword", "Search volume", "Sales", "Competing products", "Title density"]]
-    for keyword in keyword_report.keywords[:10]:
+    for keyword in keyword_list[:10]:
         rows.append(
             [
                 keyword.phrase,
@@ -645,6 +691,8 @@ def _build_seo_recommendations(
     *,
     brand_name: str,
     target_title: str,
+    target_listed: bool = True,
+    reference_text: str = "",
 ) -> list[str]:
     branded_reference = _brand_product_reference(brand_name)
     cleaned_title = _trim_text(_clean_listing_title(target_title), 60) or branded_reference
@@ -660,6 +708,8 @@ def _build_seo_recommendations(
     copy_misses = list(search_insights.get("copy_misses", []))
     if keyword_report and keyword_report.keywords:
         keyword_phrases = [keyword.phrase.strip() for keyword in keyword_report.keywords[:10] if keyword.phrase.strip()]
+        if reference_text.strip():
+            keyword_phrases = niche_keyword_phrases(keyword_phrases, reference_text=reference_text)
         title_misses = [phrase for phrase in keyword_phrases if phrase.lower() not in cleaned_title.lower()]
         copy_misses = [target["label"] for target in _build_copy_targets(keyword_phrases, keyword_report=keyword_report, word_frequency_report=None)]
     recommendations = [
@@ -673,10 +723,18 @@ def _build_seo_recommendations(
             f"Lead the SEO rewrite with '{top_term}' and adjacent long-tail terms with meaningful search volume. Example title direction: '{top_term}' + core benefit + format / pack detail.",
         )
     elif cerebro_report and cerebro_report.keywords:
-        top_term = cerebro_report.keywords[0]
+        cerebro_phrases = [item.phrase for item in cerebro_report.keywords if item.phrase]
+        if reference_text.strip():
+            cerebro_phrases = niche_keyword_phrases(cerebro_phrases, reference_text=reference_text) or cerebro_phrases
+        top_phrase = cerebro_phrases[0]
+        top_term = next(item for item in cerebro_report.keywords if item.phrase == top_phrase)
+        if target_listed:
+            rank_clause = f" and the target currently ranks {_label_integer(top_term.target_rank)}"
+        else:
+            rank_clause = ""
         recommendations.insert(
             0,
-            f"Lead the SEO rewrite with '{top_term.phrase}' and adjacent long-tail terms. In Cerebro this term carries {_label_integer(top_term.search_volume)} search volume and the target currently ranks {_label_integer(top_term.target_rank)}.",
+            f"Lead the SEO rewrite with '{top_term.phrase}' and adjacent long-tail terms. In Cerebro this term carries {_label_integer(top_term.search_volume)} search volume{rank_clause}.",
         )
     if title_misses:
         example_title_terms = ", ".join(f"'{item}'" for item in title_misses[:3])
@@ -1168,6 +1226,11 @@ _AUDIENCE_TOKENS = frozenset(
     "women woman womens men mens man girl girls boy boys kid kids teen teens adult adults "
     "baby babies toddler toddlers unisex lady ladies gift gifts".split()
 )
+# Head nouns that show up in neighbouring niches. They do not prove a keyword
+# belongs to this category once the category names a more specific setting.
+_GENERIC_NICHE_HEADS = frozenset(
+    "door doors lock locks locking security product products item items hardware".split()
+)
 
 
 def _niche_tokens(text: str) -> set[str]:
@@ -1194,10 +1257,18 @@ def niche_keyword_phrases(phrases: list[str], *, reference_text: str) -> list[st
     reference = _niche_tokens(reference_text)
     if len(reference) < 3:
         return relevant_keyword_phrases(phrases, reference_text=reference_text)
+    # Door/lock/security match almost every home-hardware keyword. When the
+    # category also names a setting (trailer, truck, semi), a keyword has to
+    # share that setting. "door locks for front door" then drops.
+    distinctive = reference - _GENERIC_NICHE_HEADS
     kept = []
     for phrase in phrases:
         tokens = _niche_tokens(phrase)
-        if tokens and len(tokens & reference) >= min(2, len(tokens)):
+        if not tokens:
+            continue
+        if distinctive and not (tokens & distinctive):
+            continue
+        if len(tokens & reference) >= min(2, len(tokens)):
             kept.append(phrase)
     return kept
 
@@ -1419,12 +1490,17 @@ def _build_target_opportunities(
     if reviews_supported and target_row is not None and target_row.review_count is not None and target_row.review_count < 75:
         gaps.append("The review moat is still light, so the PDP needs stronger proof blocks and comparison framing.")
     if not strengths:
-        if launch_mode and best_seller is None:
+        named = usable_product_title(hero_product.title, brand=brand_name)
+        if launch_mode and named:
+            strengths.append(f"{named} is the product the store leads with.")
+        elif launch_mode and best_seller is None:
             strengths.append(
-                f"{_brand_product_reference(brand_name)} is described on its own store, so the Amazon launch plan starts from that positioning."
+                f"{brand_name} sells on its own site, so the Amazon launch plan starts from that store."
             )
+        elif named:
+            strengths.append(f"{named} is the product to benchmark against the current niche leaders.")
         else:
-            strengths.append(f"{_brand_product_reference(brand_name)} already gives us a clear product to benchmark against the current niche leaders.")
+            strengths.append(f"{brand_name} is the brand to benchmark against the current niche leaders.")
     if not gaps and amazon_status != "present":
         gaps.append("The listing still needs a clearer first claim and proof above the fold.")
     return strengths[:4], gaps[:4]

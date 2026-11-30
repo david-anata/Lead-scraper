@@ -1397,12 +1397,14 @@ class DeckRoutingTests(unittest.TestCase):
         )
         self.assertEqual(detect_csv_kind(multi_brand), "competitor_xray")
 
-    def test_xray_parser_prefers_parent_level_sales(self) -> None:
-        """PR43: parser reads Parent Level Sales/Revenue when present, falls
-        back to ASIN-level for older Xray exports that don't expose parent
-        columns. The 8x undercount on multi-variant brands (5,886 brand-wide
-        units read as 700 single-variant units) was the root cause of the
-        '53 sessions today' bug on the Northstar deck."""
+    def test_xray_parser_uses_asin_revenue_and_keeps_parent_for_variants(self) -> None:
+        """Market totals use ASIN revenue and ASIN sales.
+
+        Parent Level Revenue is repeated on every size variant and, on the
+        Babaco export, was several times the ASIN's own revenue. Parent
+        figures stay on the product so display can merge those variants.
+        Older exports with no parent columns still read the ASIN columns.
+        """
         from sales_support_agent.services.helium10 import parse_xray_csv
 
         # New-format Xray with both Parent Level and ASIN Sales columns.
@@ -1414,8 +1416,10 @@ class DeckRoutingTests(unittest.TestCase):
             b'Northstar,24.99,5886,700,191533,29045,8903,4.2,2950\n'
         )
         report = parse_xray_csv(new_format)
-        self.assertEqual(report.products[0].units_sold, 5886.0)
-        self.assertEqual(report.products[0].revenue, 191533.0)
+        self.assertEqual(report.products[0].units_sold, 700.0)
+        self.assertEqual(report.products[0].revenue, 29045.0)
+        self.assertEqual(report.products[0].parent_units, 5886.0)
+        self.assertEqual(report.products[0].parent_revenue, 191533.0)
 
         # Legacy Xray with no Parent Level columns → falls back to ASIN.
         legacy_format = (
@@ -1464,15 +1468,13 @@ class DeckRoutingTests(unittest.TestCase):
         self.assertEqual(deduped[0].asin, "B0DWVHD39N")
 
     def test_xray_totals_dedupe_parent_listings(self) -> None:
-        """PR45: total_units_sold and total_revenue must dedupe parent
-        listings before summing. After PR43 the parser reads Parent Level
-        Sales/Revenue, but those values repeat IDENTICALLY on every child
-        row of a multi-variant listing. Without dedupe a 6-flavor brand
-        with 5,886 parent units gets summed as 35,316 (6×) — and the
-        Units Sold tile inflates accordingly.
+        """Totals sum ASIN sales and ASIN revenue, one row per ASIN.
 
-        Also asserts distinct_brand_count is the brand count, not the row
-        count — the "top N brands" label should reflect actual brands."""
+        Parent-level figures are not the market total. In this fixture the
+        ASIN rows of a parent add up to the old parent total, so the sum
+        stays 8,886 units and $212,150, while each row keeps its own ASIN
+        revenue instead of the repeated parent figure.
+        """
         from sales_support_agent.services.helium10 import parse_xray_csv
 
         # Brand A has 3 variants of one parent (5,886 / $147,150 each).
@@ -1500,7 +1502,8 @@ class DeckRoutingTests(unittest.TestCase):
         report = parse_xray_csv(csv_data)
         # 6 raw rows survive parsing.
         self.assertEqual(len(report.products), 6)
-        # But totals dedupe to per-parent-listing.
+        self.assertEqual(report.products[0].revenue, 50000.0)
+        self.assertNotEqual(report.products[0].revenue, 147150.0)
         self.assertEqual(report.total_units_sold, 8886.0)
         self.assertEqual(report.total_revenue, 212150.0)
         # And brand count is distinct brands, not row count.

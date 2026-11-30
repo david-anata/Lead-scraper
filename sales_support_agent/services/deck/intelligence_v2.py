@@ -141,8 +141,17 @@ def unique_listings(products: Iterable[Any]) -> list[Any]:
         brand = str(getattr(product, "brand", "") or "").strip().lower()
         units = int(round(getattr(product, "units_sold", 0) or 0))
         revenue = int(round(getattr(product, "revenue", 0) or 0))
-        if brand and units > 0:
+        parent_units = getattr(product, "parent_units", None)
+        parent_revenue = getattr(product, "parent_revenue", None)
+        # Size variants share parent-level units and revenue even after the
+        # row itself is priced at ASIN revenue. Collapse those for display.
+        if brand and parent_units and parent_revenue and float(parent_units) > 0 and float(parent_revenue) > 0:
+            key = (brand, int(round(float(parent_units))), int(round(float(parent_revenue))))
+        elif brand and units > 0:
             key = (brand, units, revenue)
+        else:
+            key = None
+        if key is not None:
             if key in seen_parents:
                 continue
             seen_parents.add(key)

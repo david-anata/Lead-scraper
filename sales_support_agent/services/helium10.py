@@ -35,6 +35,11 @@ class XrayProduct:
     fulfillment: str
     dimensions: str
     weight: str
+    # Parent-level figures group size variants for display. Market totals
+    # use the ASIN columns above, because parent revenue is repeated on
+    # every child and is often larger than that ASIN's own sales.
+    parent_revenue: float | None = None
+    parent_units: float | None = None
 
 
 @dataclass(frozen=True)
@@ -86,6 +91,8 @@ class Helium10XrayReport:
     qualified_count: int | None = None
     candidate_count: int | None = None
     median_relevance: float | None = None
+    # Share of organic listings in each price band. Empty when no prices parsed.
+    price_band_distribution: list[DistributionSlice] | None = None
 
     def find_by_asin(self, asin: str) -> XrayProduct | None:
         normalized = _extract_asin(asin)
@@ -211,21 +218,57 @@ def parse_xray_csv(content: bytes) -> Helium10XrayReport:
     if missing:
         raise RuntimeError(f"Competitor Xray CSV is missing columns: {', '.join(missing)}")
 
-    products: list[XrayProduct] = []
-    warnings: list[str] = []
-    sponsored_skipped = 0
+    parsed_rows: list[tuple[bool, int, dict[str, str], str, str]] = []
     for index, row in enumerate(reader, start=1):
         title = _clean_text(row.get(headers["product details"], ""))
         asin = _extract_asin(row.get(headers["asin"], "")) or _extract_asin(row.get(headers["url"], ""))
         if not title or not asin:
             continue
-        # PR34: filter Helium 10 Xray's "($)" prefix on sponsored ads.
-        # These are paid placements in the SERP at scrape time, not organic
-        # rankers — leaving them in inflates competitor revenue, distorts
-        # share-of-voice math, and pollutes every product list downstream.
-        if title.startswith("($)") or title.startswith("$") and title.lstrip().startswith("($)"):
+        parsed_rows.append((_is_sponsored_title(title), index, row, title, asin))
+
+    # A sponsored placement is skipped only when the same ASIN also has an
+    # organic row. Dropping every "($)" title removed products whose only
+    # exported row was the ad slot (run 3894: RVLock Compact, ONNAIS).
+    organic_asins = {
+        asin
+        for sponsored, _index, _row, _title, asin in parsed_rows
+        if not sponsored
+    }
+    products: list[XrayProduct] = []
+    warnings: list[str] = []
+    sponsored_skipped = 0
+    sponsored_only_kept = 0
+    seen_asins: set[str] = set()
+    for sponsored, index, row, title, asin in parsed_rows:
+        if asin in seen_asins:
+            if sponsored:
+                sponsored_skipped += 1
+            continue
+        if sponsored and asin in organic_asins:
             sponsored_skipped += 1
             continue
+        if sponsored:
+            title = re.sub(r"^\(\$\)\s*", "", title).strip() or title
+            sponsored_only_kept += 1
+        seen_asins.add(asin)
+        asin_revenue = _parse_number(row.get(headers["asin revenue"], ""))
+        asin_units = _parse_number(row.get(headers["asin sales"], ""))
+        parent_revenue = (
+            _parse_number(row.get(headers["parent level revenue"], ""))
+            if "parent level revenue" in headers
+            else None
+        )
+        parent_units = (
+            _parse_number(row.get(headers["parent level sales"], ""))
+            if "parent level sales" in headers
+            else None
+        )
+        # Market totals are ASIN revenue and ASIN sales. Parent Level
+        # Revenue is the same number on every size variant and, on run
+        # 3894, was several times the ASIN's own revenue (Kohree
+        # $45,753.31 parent vs $4,002.64 ASIN).
+        revenue = asin_revenue if asin_revenue is not None else parent_revenue
+        units = asin_units if asin_units is not None else parent_units
         products.append(
             XrayProduct(
                 display_order=int(_parse_number(row.get(headers.get("display order", ""), "")) or index),
@@ -236,30 +279,14 @@ def parse_xray_csv(content: bytes) -> Helium10XrayReport:
                 brand=_clean_text(row.get(headers["brand"], "")),
                 price=_parse_number(row.get(headers["price  $"], "")),
                 price_label=_label_money(row.get(headers["price  $"], "")),
-                # PR43: prefer Parent Level Sales/Revenue when present —
-                # that's the brand's true monthly demand across all variants
-                # of a parent SKU. Falls back to ASIN-level for older Xray
-                # exports that don't include parent-level columns.
-                # Why this matters: Helium 10's "ASIN Sales" only counts a
-                # single variant. A brand selling 5,886 units/mo across 6
-                # flavors of the same listing was being read as 700 units
-                # (just the one variant), making "Sessions today" 8× too low.
-                revenue=(
-                    _parse_number(row.get(headers.get("parent level revenue", ""), ""))
-                    or _parse_number(row.get(headers["asin revenue"], ""))
-                ),
-                revenue_label=(
-                    _label_money(row.get(headers.get("parent level revenue", ""), ""))
-                    or _label_money(row.get(headers["asin revenue"], ""))
-                ),
-                units_sold=(
-                    _parse_number(row.get(headers.get("parent level sales", ""), ""))
-                    or _parse_number(row.get(headers["asin sales"], ""))
-                ),
-                units_label=(
-                    _clean_text(row.get(headers.get("parent level sales", ""), ""))
-                    or _clean_text(row.get(headers["asin sales"], ""))
-                ),
+                revenue=revenue,
+                revenue_label=_label_money(row.get(headers["asin revenue"], ""))
+                if asin_revenue is not None
+                else _label_money(row.get(headers.get("parent level revenue", ""), "")),
+                units_sold=units,
+                units_label=_clean_text(row.get(headers["asin sales"], ""))
+                if asin_units is not None
+                else _clean_text(row.get(headers.get("parent level sales", ""), "")),
                 bsr=_parse_number(row.get(headers["bsr"], "")),
                 bsr_label=_clean_text(row.get(headers["bsr"], "")),
                 rating=_parse_number(row.get(headers["ratings"], "")),
@@ -271,6 +298,8 @@ def parse_xray_csv(content: bytes) -> Helium10XrayReport:
                 fulfillment=_clean_text(row.get(headers.get("fulfillment", ""), "")) or "Unknown",
                 dimensions=_clean_text(row.get(headers.get("dimensions", ""), "")),
                 weight=_clean_text(row.get(headers.get("weight", ""), "")),
+                parent_revenue=parent_revenue,
+                parent_units=parent_units,
             )
         )
 
@@ -280,36 +309,20 @@ def parse_xray_csv(content: bytes) -> Helium10XrayReport:
     if sponsored_skipped:
         warnings.append(
             f"Filtered out {sponsored_skipped} sponsored-ad row{'s' if sponsored_skipped != 1 else ''} "
-            f"(title prefixed with '($)') so the deck reflects organic rankers only."
+            f"(title prefixed with '($)') where the ASIN also had an organic row."
+        )
+    if sponsored_only_kept:
+        warnings.append(
+            f"Kept {sponsored_only_kept} listing{'s' if sponsored_only_kept != 1 else ''} "
+            "whose only Xray row was a sponsored placement, so the product stayed in the organic set."
         )
 
-    # PR45: dedupe parent listings before summing totals.
-    # After PR43 we read Parent Level Sales/Revenue, but those values are
-    # IDENTICAL on every child row of a multi-variant listing. Summing
-    # naively over `products` therefore double-counts (or 6×-counts for
-    # 6-flavor listings) every brand with variants.
-    # Dedupe on (brand, parent_units, parent_revenue) — that triple
-    # uniquely identifies a parent listing in practice. Children inherit
-    # the same parent values from Helium 10 so they hash identically.
-    _parent_seen: set[tuple[str, int, int]] = set()
-    _unique_parents: list[XrayProduct] = []
-    for _p in products:
-        _brand = (_p.brand or "").strip().lower()
-        _u = int(round(_p.units_sold or 0))
-        _r = int(round(_p.revenue or 0))
-        _key = (_brand, _u, _r)
-        if not _brand or _u <= 0:
-            # Rows without brand/units can't be deduped reliably — keep them.
-            _unique_parents.append(_p)
-            continue
-        if _key in _parent_seen:
-            continue
-        _parent_seen.add(_key)
-        _unique_parents.append(_p)
-
-    total_revenue = sum(product.revenue or 0.0 for product in _unique_parents)
-    total_units = sum(product.units_sold or 0.0 for product in _unique_parents)
-    distinct_brand_count = len({(p.brand or "").strip().lower() for p in _unique_parents if (p.brand or "").strip()})
+    # Totals sum each ASIN once. Parent-level figures stay on the product
+    # so size variants can be merged for display without being counted as
+    # the parent's revenue over and over.
+    total_revenue = sum(product.revenue or 0.0 for product in products)
+    total_units = sum(product.units_sold or 0.0 for product in products)
+    distinct_brand_count = len({(p.brand or "").strip().lower() for p in products if (p.brand or "").strip()})
     prices = [product.price for product in products if product.price is not None]
     bsrs = [product.bsr for product in products if product.bsr is not None]
     ratings = [product.rating for product in products if product.rating is not None]
@@ -329,7 +342,53 @@ def parse_xray_csv(content: bytes) -> Helium10XrayReport:
         fulfillment_distribution=_build_distribution(product.fulfillment for product in products),
         warnings=warnings,
         distinct_brand_count=distinct_brand_count,
+        price_band_distribution=_build_price_bands(product.price for product in products),
     )
+
+
+def _is_sponsored_title(title: str) -> bool:
+    """Helium 10 prefixes a sponsored SERP placement with ``($)``."""
+
+    cleaned = title.strip()
+    return cleaned.startswith("($)") or (cleaned.startswith("$") and cleaned.lstrip().startswith("($)"))
+
+
+_PRICE_BANDS: tuple[tuple[float, float | None, str], ...] = (
+    (0, 25, "Under $25"),
+    (25, 50, "$25-49"),
+    (50, 100, "$50-99"),
+    (100, 150, "$100-149"),
+    (150, 200, "$150-199"),
+    (200, None, "$200+"),
+)
+
+
+def _price_band_label(price: float) -> str:
+    for floor, ceiling, label in _PRICE_BANDS:
+        if price >= floor and (ceiling is None or price < ceiling):
+            return label
+    return "$200+"
+
+
+def _build_price_bands(prices: Iterable[float | None]) -> list[DistributionSlice]:
+    """Share of organic listings in each price band, cheapest band first."""
+
+    counts: dict[str, int] = {}
+    total = 0
+    for price in prices:
+        if price is None or price <= 0:
+            continue
+        label = _price_band_label(float(price))
+        counts[label] = counts.get(label, 0) + 1
+        total += 1
+    if total <= 0:
+        return []
+    order = [label for _floor, _ceiling, label in _PRICE_BANDS]
+    return [
+        DistributionSlice(label=label, count=counts[label], share=counts[label] / total)
+        for label in order
+        if counts.get(label)
+    ]
 
 
 def parse_keyword_csvs(contents: list[bytes]) -> Helium10KeywordReport | None:

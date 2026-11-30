@@ -359,6 +359,11 @@ def _render_niche_summary_brand_row(
         f"<td class='num-col'>{share:.1f}%</td>"
         "</tr>"
     )
+def _comparison_value_present(value: str) -> bool:
+    cleaned = str(value or "").strip().lower()
+    return bool(cleaned) and cleaned not in {"n/a", "na", "unavailable", "unknown"}
+
+
 def _render_target_comparison_table(target: dict[str, Any], best_seller: XrayProduct | None, missing_image_asset: str = "") -> str:
     comparison_mode = str(target.get("comparison_mode", "") or "")
     launch_mode = comparison_mode == "concept_only"
@@ -371,15 +376,19 @@ def _render_target_comparison_table(target: dict[str, Any], best_seller: XrayPro
     target_revenue_number = _coerce_number(str(target.get("revenue", "") or ""))
     target_rating_number = _coerce_number(str(target.get("rating", "") or ""))
     target_reviews_number = _coerce_number(str(target.get("review_count", "") or ""))
+    listing_title = str(target.get("title", "") or "")
+    if not listing_title.strip():
+        listing_title = "Store product" if launch_mode else "Target listing"
     rows = [
         (
             "Listing",
             _render_comparison_listing_cell(
                 image_url=str(target.get("image_url", "") or ""),
-                title=_trim_text(str(target.get("title", "") or ("Target product" if launch_mode else "Target listing")), 40),
+                title=_trim_text(listing_title, 40),
                 brand=str(target.get("brand_name", "") or "Prospect brand"),
                 emphasized=True,
                 missing_image_asset=missing_image_asset,
+                hide_missing_label=launch_mode,
             ),
             _render_comparison_listing_cell(
                 image_url=str(best_seller.image_url or "") if best_seller else "",
@@ -387,22 +396,27 @@ def _render_target_comparison_table(target: dict[str, Any], best_seller: XrayPro
                 brand=str(best_seller.brand or "Benchmark") if best_seller else "Benchmark",
                 emphasized=False,
                 missing_image_asset=missing_image_asset,
+                hide_missing_label=launch_mode,
             ),
         ),
+    ]
+    metric_rows = [
         (
             "Price",
+            str(target.get("price", "") or ""),
             _render_target_metric(
                 str(target.get("price", "") or ""),
                 target_price_number,
                 best_seller.price if best_seller else None,
                 inverse=False,
-                missing_reason="Unavailable from the target page.",
+                missing_reason="" if launch_mode else "Unavailable from the target page.",
                 unit="currency",
             ),
             _render_plain_metric(best_seller.price_label if best_seller else "n/a"),
         ),
         (
             "BSR",
+            str(target.get("bsr", "") or ""),
             _render_target_metric(
                 str(target.get("bsr", "") or ""),
                 target_bsr_number,
@@ -415,6 +429,7 @@ def _render_target_comparison_table(target: dict[str, Any], best_seller: XrayPro
         ),
         (
             "Revenue",
+            str(target.get("revenue", "") or ""),
             _render_target_metric(
                 str(target.get("revenue", "") or ""),
                 target_revenue_number,
@@ -427,6 +442,7 @@ def _render_target_comparison_table(target: dict[str, Any], best_seller: XrayPro
         ),
         (
             "Rating",
+            str(target.get("rating", "") or ""),
             _render_target_metric(
                 str(target.get("rating", "") or ""),
                 target_rating_number,
@@ -439,6 +455,7 @@ def _render_target_comparison_table(target: dict[str, Any], best_seller: XrayPro
         ),
         (
             "Reviews",
+            str(target.get("review_count", "") or ""),
             _render_target_metric(
                 str(target.get("review_count", "") or ""),
                 target_reviews_number,
@@ -453,13 +470,18 @@ def _render_target_comparison_table(target: dict[str, Any], best_seller: XrayPro
         ),
         (
             "Dims",
+            str(target.get("dimensions", "") or ""),
             _render_target_plain_metric(
                 str(target.get("dimensions", "") or ""),
-                missing_reason="Unavailable from the target page.",
+                missing_reason="" if launch_mode else "Unavailable from the target page.",
             ),
-            _render_plain_metric(str(best_seller.dimensions or "Unavailable") if best_seller else "Unavailable"),
+            _render_plain_metric(str(best_seller.dimensions or "") if best_seller else ""),
         ),
     ]
+    for label, raw_value, target_value, best_value in metric_rows:
+        if launch_mode and not _comparison_value_present(raw_value):
+            continue
+        rows.append((label, target_value, best_value))
     body = "".join(
         "<tr>"
         f"<td>{html.escape(label)}</td>"
@@ -472,7 +494,7 @@ def _render_target_comparison_table(target: dict[str, Any], best_seller: XrayPro
         "<div class='comparison-table-wrap'>"
         "<table class='comparison-table comparison-table-structured'>"
         "<colgroup><col class='comparison-metric-col'><col class='comparison-target-col'><col class='comparison-benchmark-col'></colgroup>"
-        f"<thead><tr><th>Metric</th><th>{'Target product' if launch_mode else 'Target listing'}</th><th>Best seller</th></tr></thead>"
+        f"<thead><tr><th>Metric</th><th>{'Store product' if launch_mode else 'Target listing'}</th><th>Best seller</th></tr></thead>"
         f"<tbody>{body}</tbody>"
         "</table>"
         "</div>"
@@ -494,7 +516,8 @@ def _dedupe_by_parent(products: list[XrayProduct]) -> list[XrayProduct]:
     out: list[XrayProduct] = []
     for p in products:
         brand = (p.brand or "").strip().lower()
-        units = int(round(p.units_sold or 0))
+        parent_units = getattr(p, "parent_units", None)
+        units = int(round(float(parent_units))) if parent_units else int(round(p.units_sold or 0))
         key = (brand, units)
         # Don't dedupe rows missing both signals — better to over-show
         # than to silently drop unrelated products.
@@ -942,12 +965,13 @@ def _render_offer_card(card: dict[str, Any], *, featured: bool = False) -> str:
         f"<a class='cta' href='https://anatainc.com/contact' target='_blank' rel='noreferrer'>{cta_text} →</a>"
         "</article>"
     )
-def _render_comparison_listing_cell(*, image_url: str, title: str, brand: str, emphasized: bool, missing_image_asset: str = "") -> str:
-    media = (
-        f"<img src='{html.escape(image_url, quote=True)}' alt='{html.escape(title)}' />"
-        if image_url
-        else (missing_image_asset if missing_image_asset else "<div class='image-fallback compact'>No image</div>")
-    )
+def _render_comparison_listing_cell(*, image_url: str, title: str, brand: str, emphasized: bool, missing_image_asset: str = "", hide_missing_label: bool = False) -> str:
+    if image_url:
+        media = f"<img src='{html.escape(image_url, quote=True)}' alt='{html.escape(title)}' />"
+    elif hide_missing_label:
+        media = "<div class='comparison-thumb-empty' aria-hidden='true'></div>"
+    else:
+        media = missing_image_asset if missing_image_asset else "<div class='image-fallback compact'>No image</div>"
     return (
         f"<div class='comparison-listing{' is-target' if emphasized else ''}'>"
         f"<div class='comparison-thumb'>{media}</div>"
