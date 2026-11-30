@@ -12,7 +12,13 @@ import unittest
 from sales_support_agent.services.deck.agency_sections import relevant_case_study, render_case_studies_section
 from sales_support_agent.services.deck.amazon_presence import _enrich_listing, _listing_from_search
 from sales_support_agent.services.deck.existing_seller import catalog_html, listing_findings, strength_line, summary_text
-from sales_support_agent.services.deck.formatting import DEFAULT_CASE_STUDY_URL, _trim_text, strip_pack_text, usable_product_title
+from sales_support_agent.services.deck.formatting import (
+    DEFAULT_CASE_STUDY_URL,
+    _trim_text,
+    price_label_is_placeholder,
+    strip_pack_text,
+    usable_product_title,
+)
 from sales_support_agent.services.deck.quality import assess_deck_content, duplicated_copy, market_data_missing, public_deck_block_reason
 from sales_support_agent.services.deck.rendering import _render_gallery_card, render_visual_proof_panel
 
@@ -514,6 +520,37 @@ class GeneralizedCheckTests(unittest.TestCase):
                 '<strong data-product-title="Acme">Acme</strong>'
             ),
         )
+
+    def test_unicode_titles_are_not_placeholders(self) -> None:
+        self.assertTrue(price_label_is_placeholder(""))
+        self.assertTrue(price_label_is_placeholder("$"))
+        self.assertTrue(price_label_is_placeholder("Price"))
+        self.assertFalse(price_label_is_placeholder("保湿面霜"))
+        cases = (
+            ("保湿面霜", "保湿面霜", "花王", False),
+            ("Acme 保湿面霜", "Acme 保湿面霜", "Acme", False),
+            ("花王", "花王 保湿面霜", "花王", True),
+            ("Acme", "Acme 保湿面霜", "Acme", True),
+            ("Price", "保湿面霜", "花王", True),
+            ("$", "保湿面霜", "花王", True),
+            ("Crème Hydratante", "Crème Hydratante", "Nivea", False),
+            ("Увлажняющий крем", "Увлажняющий крем", "Нивея", False),
+            ("كريم مرطب", "كريم مرطب", "نيفيا", False),
+            ("Grip Stick", "Grip Stick - Hydrating Lip Treatment for Dry Lips", "Sonrei", False),
+            ("Sonrei", "Grip Stick - Hydrating Lip Treatment for Dry Lips", "Sonrei", True),
+            ("fwee US | New and Innovative: The Future of Makeup", "fwee Lip & Cheek Blurry Pudding Pot", "fwee", True),
+        )
+        for shown, raw, brand, should_fail in cases:
+            deck = (
+                f'<meta name="anata-brand" content="{brand}">'
+                f'<meta name="anata-listing-titles" content="{raw}">'
+                f'<strong data-product-title="{shown}">{shown}</strong>'
+            )
+            findings = assess_deck_content(deck)
+            if should_fail:
+                self.assertTrue(findings, shown)
+            else:
+                self.assertNotIn("unmatched product title", findings, shown)
 
 
 class CaseStudyTests(unittest.TestCase):

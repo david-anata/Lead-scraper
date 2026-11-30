@@ -438,7 +438,9 @@ def _match_tokens(value: str) -> list[str]:
     title such as "Acme 保湿面霜" is not reduced to the Latin brand.
     """
 
-    raw = re.findall(r"\w+", _plain_title(value), flags=re.UNICODE)
+    from sales_support_agent.services.deck.formatting import _title_tokens
+
+    raw = _title_tokens(value)
     tokens: list[str] = []
     index = 0
     while index < len(raw):
