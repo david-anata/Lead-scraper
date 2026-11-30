@@ -1,0 +1,221 @@
+"""Prospect-facing deck rules from the 3886, 3888, and 3889 sends.
+
+Each test covers one of the nine review items. Generator fixtures reuse the
+IChoose, Earth Moon, and fwee shapes. Nothing here sends or regenerates a
+live deck.
+"""
+
+from __future__ import annotations
+
+import unittest
+
+from sales_support_agent.services.deck.agency_sections import relevant_case_study, render_case_studies_section
+from sales_support_agent.services.deck.amazon_presence import _enrich_listing, _listing_from_search
+from sales_support_agent.services.deck.existing_seller import catalog_html, listing_findings, strength_line, summary_text
+from sales_support_agent.services.deck.formatting import DEFAULT_CASE_STUDY_URL, _trim_text, strip_pack_text, usable_product_title
+from sales_support_agent.services.deck.quality import assess_deck_content, duplicated_copy, market_data_missing, public_deck_block_reason
+from sales_support_agent.services.deck.rendering import _render_gallery_card, render_visual_proof_panel
+
+
+ICHOOSE = {
+    "asin": "B0DY5F6862",
+    "title": "IChoose Daily Vitamin 2-Pack",
+    "rating": 4.6,
+    "review_count": 1,
+    "price": "$28.00",
+    "image_count": 4,
+    "image_url": "https://m.media-amazon.com/images/I/ichoose.jpg",
+}
+ANIMA = {
+    "asin": "B0ANIMA001",
+    "title": "Anima Tarot",
+    "rating": 3.8,
+    "review_count": 15,
+    "price": "$24.00",
+    "image_count": 3,
+    "image_url": "https://m.media-amazon.com/images/I/anima.jpg",
+}
+EARTH = {
+    "asin": "B0MAGICK01",
+    "title": "Earth Moon Magick Tarot Deck",
+    "rating": 4.8,
+    "review_count": 140,
+    "price": "$32.00",
+    "image_count": 5,
+    "image_url": "https://m.media-amazon.com/images/I/earth.jpg",
+}
+
+
+class MarketDataGateTests(unittest.TestCase):
+    def test_missing_evidence_zero_rows_and_no_export_are_held(self) -> None:
+        missing = {
+            "market_mode": "dtc",
+            "content_gate_passed": True,
+            "evidence_status": "missing",
+            "market_evidence_sufficient": False,
+            "competitor_count": 0,
+        }
+        self.assertTrue(market_data_missing(missing))
+        reason = public_deck_block_reason(missing)
+        self.assertIn("Needs market data", reason)
+        self.assertTrue(market_data_missing({"market_mode": "amazon", "competitor_count": 0, "evidence_status": "ready", "market_evidence_sufficient": True}))
+        ready = {
+            "market_mode": "amazon",
+            "content_gate_passed": True,
+            "evidence_status": "ready",
+            "market_evidence_sufficient": True,
+            "competitor_count": 8,
+        }
+        self.assertEqual(public_deck_block_reason(ready), "")
+
+
+class ImageTests(unittest.TestCase):
+    def test_search_and_product_payloads_keep_the_image_url(self) -> None:
+        listing = _listing_from_search({
+            "asin": "B0MAGICK01",
+            "title": "Earth Moon Magick Tarot Deck",
+            "image": "https://m.media-amazon.com/images/I/earth.jpg",
+            "rating": 4.8,
+            "ratings_total": 140,
+        })
+        self.assertEqual(listing["image_url"], "https://m.media-amazon.com/images/I/earth.jpg")
+
+        class Client:
+            def get_product(self, asin: str) -> dict:
+                return {"product": {
+                    "asin": asin,
+                    "title": "Earth Moon Magick Tarot Deck",
+                    "main_image": {"link": "https://m.media-amazon.com/images/I/earth-main.jpg"},
+                    "images": [{"link": "https://m.media-amazon.com/images/I/earth-main.jpg"}],
+                }}
+
+        enriched = _enrich_listing(Client(), {"asin": "B0MAGICK01", "title": "Earth Moon Magick Tarot Deck", "image": ""})
+        self.assertEqual(enriched["image_url"], "https://m.media-amazon.com/images/I/earth-main.jpg")
+
+    def test_real_image_renders_and_the_placeholder_is_blocked(self) -> None:
+        card = _render_gallery_card({"image_url": EARTH["image_url"], "title": EARTH["title"], "brand_listing": True})
+        self.assertIn(EARTH["image_url"], card)
+        self.assertNotIn("&nbsp;", card)
+        proof = render_visual_proof_panel(
+            target={"image_url": EARTH["image_url"], "title": EARTH["title"], "brand_name": "Earth Moon Magick", "asin": EARTH["asin"]},
+            best_seller=None,
+            cro_recommendations=[],
+            creative_recommendations=[],
+        )
+        self.assertIn(EARTH["image_url"], proof)
+        self.assertIn("Your listing today", proof)
+        self.assertIn("missing image", assess_deck_content("<div>No image available</div>"))
+        self.assertIn("missing image", assess_deck_content("<article class='gallery-item'><div class='pic'>&nbsp;</div></article>"))
+
+
+class InternalNoteTests(unittest.TestCase):
+    def test_missing_export_notes_are_blocked_without_exact_strings(self) -> None:
+        samples = (
+            "<p>Category totals stay hidden unless a fresh export is attached.</p>",
+            "<p>No niche benchmark is attached to this page.</p>",
+            "<p>No growth figure is shown for this brand.</p>",
+            "<p>It is not a page that still has to be created.</p>",
+        )
+        for sample in samples:
+            self.assertIn("internal note", assess_deck_content(sample), sample)
+
+
+class TruncationTests(unittest.TestCase):
+    def test_trim_stops_on_a_word_or_sentence(self) -> None:
+        self.assertEqual(_trim_text("catalog frames", 8), "catalog…")
+        self.assertNotEqual(_trim_text("catalog frames", 6), "cata…")
+        sentence = "Open the image slots. Then refresh the comparison frames for the listing."
+        trimmed = _trim_text(sentence, 28)
+        self.assertTrue(trimmed.endswith("."))
+        self.assertIn("slots", trimmed)
+
+
+class FindingTests(unittest.TestCase):
+    def test_three_listing_facts_and_a_thin_rating_are_specific(self) -> None:
+        cards = listing_findings((ANIMA, ICHOOSE))
+        self.assertGreaterEqual(len(cards), 3)
+        blob = " ".join(card["head"] + " " + card["body"] for card in cards)
+        self.assertIn("B0ANIMA001", blob)
+        self.assertIn("3.8", blob)
+        self.assertIn("weak spot", blob.lower())
+        self.assertNotIn("listing optimization is the unlock", blob.lower())
+        self.assertNotIn("tighten the claim hierarchy", blob.lower())
+        html = "".join(
+            f'<article class="finding" data-finding="listing"><h3>{card["head"]}</h3><p>{card["body"]}</p></article>'
+            for card in cards
+        )
+        deck = '<meta name="anata-market-mode" content="dtc">' + html
+        self.assertNotIn("listing findings", assess_deck_content(deck, amazon_presence="present"))
+        self.assertIn("listing findings", assess_deck_content('<meta name="anata-market-mode" content="dtc"><p>A seller.</p>', amazon_presence="present"))
+        self.assertIn("generic findings", assess_deck_content("<p>Listing optimization is the unlock.</p>"))
+
+
+class ReviewGrowthTests(unittest.TestCase):
+    def test_under_25_reviews_is_not_an_established_catalog(self) -> None:
+        thin = catalog_html((ICHOOSE,))
+        self.assertIn("review growth", thin.lower())
+        self.assertNotIn("strongest review base", thin.lower())
+        self.assertNotIn("already selling", summary_text("IChoose", review_growth=True).lower())
+        self.assertIn("1 review", thin)
+        self.assertNotIn("1 reviews", thin)
+        weak = strength_line((ANIMA,))
+        self.assertIn("3.8", weak)
+        self.assertIn("weak spot", weak.lower())
+        self.assertNotIn("strongest review base", weak.lower())
+        established = catalog_html((EARTH,))
+        self.assertIn("strongest review base", established.lower())
+
+
+class GeneralizedCheckTests(unittest.TestCase):
+    def test_duplicates_ignore_punctuation_and_bold_spacing(self) -> None:
+        self.assertTrue(duplicated_copy(
+            "Refresh the open image slots now. Refresh the open image slots now."
+        ))
+        self.assertTrue(duplicated_copy(
+            "<strong>Refresh</strong> the open image slots now. Refresh the open image slots now."
+        ))
+        self.assertTrue(duplicated_copy(
+            "Refresh the open image slots now. Refresh the open image slots now!"
+        ))
+
+    def test_shown_titles_must_be_listing_titles_and_pack_text_is_stripped(self) -> None:
+        self.assertEqual(strip_pack_text("IChoose Daily Vitamin 2-Pack"), "IChoose Daily Vitamin")
+        self.assertEqual(usable_product_title("IChoose Daily Vitamin 2-Pack", brand="IChoose"), "IChoose Daily Vitamin")
+        self.assertEqual(usable_product_title("fwee US | New and Innovative: The Future of Makeup", brand="fwee"), "")
+        self.assertEqual(usable_product_title("Tarot & Oracle decks", brand="Earth Moon Magick"), "")
+        html = (
+            '<meta name="anata-listing-titles" content="Earth Moon Magick Tarot Deck">'
+            '<strong data-product-title="Tarot &amp; Oracle decks">Tarot &amp; Oracle decks</strong>'
+        )
+        self.assertIn("unmatched product title", assess_deck_content(html))
+        matched = (
+            '<meta name="anata-listing-titles" content="Earth Moon Magick Tarot Deck">'
+            '<strong data-product-title="Earth Moon Magick Tarot Deck">Earth Moon Magick Tarot Deck</strong>'
+        )
+        self.assertNotIn("unmatched product title", assess_deck_content(matched))
+
+
+class CaseStudyTests(unittest.TestCase):
+    def test_category_picks_one_study_and_the_shared_link_is_not_labeled(self) -> None:
+        tarot = relevant_case_study("Tarot and oracle decks")
+        makeup = relevant_case_study("color cosmetics makeup")
+        self.assertIsNotNone(tarot)
+        self.assertIsNotNone(makeup)
+        assert tarot is not None and makeup is not None
+        self.assertNotEqual(tarot["url"], makeup["url"])
+        self.assertIsNone(relevant_case_study("wireless guitar systems"))
+        labeled = render_case_studies_section(category="tarot oracle")
+        self.assertEqual(labeled.lower().count("picked for this brand"), 1)
+        self.assertIn(str(tarot["url"]), labeled)
+        shared = render_case_studies_section(DEFAULT_CASE_STUDY_URL, category="wireless audio")
+        self.assertNotIn("picked for this brand", shared.lower())
+        self.assertNotIn(DEFAULT_CASE_STUDY_URL, shared)
+
+
+class AdsPlaceholderTests(unittest.TestCase):
+    def test_placeholder_advice_without_data_is_not_a_finding(self) -> None:
+        from sales_support_agent.services.deck.existing_seller import ads_html
+
+        advice = ads_html((EARTH,))
+        self.assertIn("Sponsored Products", advice)
+        self.assertNotIn("data-finding", advice)

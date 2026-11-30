@@ -696,14 +696,20 @@ def _render_gallery_card(item: dict[str, Any]) -> str:
         if image_url
         else "&nbsp;"
     )
-    title = html.escape(_trim_text(str(item.get("title", "")), 40))
+    raw_title = str(item.get("title", "") or "")
+    title = html.escape(_trim_text(raw_title, 40))
+    title_attr = (
+        f' data-product-title="{html.escape(raw_title, quote=True)}"'
+        if raw_title and item.get("brand_listing")
+        else ""
+    )
     subtitle = html.escape(str(item.get("subtitle", "")))
     meta = html.escape(str(item.get("meta", "")))
     return (
         "<article class='gallery-item'>"
         f"<div class='pic'>{media}</div>"
         "<div class='meta'>"
-        f"<span class='n'>{title}</span>"
+        f"<span class='n'{title_attr}>{title}</span>"
         + (f"<div>{subtitle}</div>" if subtitle else "")
         + (f"<div class='muted small'>{meta}</div>" if meta else "")
         + "</div>"
@@ -1011,7 +1017,7 @@ def render_visual_proof_panel(
             return f"<img src='{html.escape(url, quote=True)}' alt='{html.escape(target_title)}' />"
         if missing_image_asset:
             return missing_image_asset
-        return "<div class='image-fallback'>No image available</div>"
+        return "<div class='image-fallback' aria-hidden='true'></div>"
 
     # Pick the first concrete CRO recommendation and the first creative
     # recommendation as the visual-proof captions. Skip generic ones that
@@ -1045,7 +1051,7 @@ def render_visual_proof_panel(
         f"<div class='visual-proof-thumb'>{_media(target_image)}</div>"
         "<figcaption>"
         f"<span class='eyebrow-subtle'>{'Launch product' if launch_mode else 'Your listing today'}</span>"
-        f"{'<strong>' + html.escape(_trim_text(target_title, 48)) + '</strong>' if target_title else ''}"
+        f"{'<strong data-product-title=\"' + html.escape(safe_title, quote=True) + '\">' + html.escape(_trim_text(safe_title, 48)) + '</strong>' if safe_title else ''}"
         f"<span class='muted'>{html.escape(target_brand)}</span>"
         "</figcaption>"
         "</figure>"

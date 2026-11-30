@@ -144,7 +144,7 @@ _PRICE_CLAIM_RE = re.compile(
     re.IGNORECASE,
 )
 _META_CONTENT_RE = re.compile(
-    r'<meta\s+name="(?P<name>anata-scraped-support|anata-store-category)"\s+content="(?P<value>[^"]*)"',
+    r'<meta\s+name="(?P<name>anata-scraped-support|anata-store-category|anata-listing-titles)"\s+content="(?P<value>[^"]*)"',
     re.IGNORECASE,
 )
 _EMPTY_METRIC_TOKENS = {
@@ -229,6 +229,29 @@ _ASSUMED_FEE_RE = re.compile(
     r"|assumed rate",
     re.IGNORECASE | re.DOTALL,
 )
+_INTERNAL_NOTE_RE = re.compile(
+    r"(?:"
+    r"\bno\b[^.\n]{0,80}\b(?:market |competitor )?(?:export|benchmark)\b"
+    r"|\b(?:export|benchmark)\b[^.\n]{0,40}\b(?:attached|supplied)\b"
+    r"|\bunless\b[^.\n]{0,80}\battached\b"
+    r"|\bno growth figure\b"
+    r"|\bstill has to be created\b"
+    r"|\bnot a page that\b"
+    r"|\bmetrics are left out\b"
+    r"|\bstay(?:s)? out\b"
+    r"|\bleft out until\b"
+    r")",
+    re.IGNORECASE,
+)
+_MISSING_IMAGE_RE = re.compile(
+    r"no image available|no-product-image-available|class=['\"]gallery-item['\"][^>]*>\s*(?:<div[^>]*>)?\s*(?:&nbsp;)?\s*(?:</div>)?\s*</",
+    re.IGNORECASE,
+)
+_GENERIC_ADVICE_RE = re.compile(
+    r"tighten the claim hierarchy|listing optimization is the unlock|market entry is the unlock",
+    re.IGNORECASE,
+)
+_LISTING_FINDING_RE = re.compile(r"data-finding=['\"]listing['\"]", re.IGNORECASE)
 
 
 def _visible_copy(html_text: str) -> str:
@@ -245,26 +268,37 @@ def _word_count(text: str) -> int:
     return len(text.split())
 
 
+def _normalize_phrase(text: str) -> str:
+    """Compare copy after punctuation, whitespace, and bold-marker spacing are flattened."""
+
+    cleaned = re.sub(r"</?(?:strong|b|em|mark|span)\b[^>]*>", "", text or "", flags=re.IGNORECASE)
+    cleaned = re.sub(r"\*+", "", cleaned)
+    cleaned = re.sub(r"[,.;:!?]+", " ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    return cleaned.casefold().strip(" \"'")
+
+
 def duplicated_copy(visible: str) -> bool:
     """True when deck copy repeats a sentence or a paragraph.
 
     A short sentence repeated back to back is the doubled opener
-    ("already sells on Amazon. already sells on Amazon."). A longer sentence
-    or paragraph repeated anywhere is the listing summary pasted into
-    several sections. Short captions that the layout repeats on purpose,
-    such as a section label, are below these lengths.
+    ("already sells on Amazon. already sells on Amazon."). A phrase of
+    about six words repeated anywhere is the same advice pasted into
+    several sections. Comparison ignores punctuation, extra whitespace,
+    and bold-marker spacing. Short captions that the layout repeats on
+    purpose, such as a section label, stay below this length.
     """
 
     paragraphs: list[str] = []
     for block in re.split(r"\n+", visible or ""):
-        norm = re.sub(r"\s+", " ", block).strip().casefold()
-        if _word_count(norm) >= 20:
+        norm = _normalize_phrase(block)
+        if _word_count(norm) >= 12:
             paragraphs.append(norm)
     if len(paragraphs) != len(set(paragraphs)):
         return True
     flat = re.sub(r"\s+", " ", visible or "").strip()
     sentences = [
-        re.sub(r"\s+", " ", sentence).strip().casefold().strip("\"'")
+        _normalize_phrase(sentence)
         for sentence in re.split(r"(?<=[.!?])\s+(?=[A-Z0-9\"'])", flat)
     ]
     sentences = [sentence for sentence in sentences if sentence]
@@ -274,9 +308,9 @@ def duplicated_copy(visible: str) -> bool:
         words = _word_count(sentence)
         if words >= 5 and sentence == previous:
             return True
-        if words >= 12 and sentence in seen_long:
+        if words >= 6 and sentence in seen_long:
             return True
-        if words >= 12:
+        if words >= 6:
             seen_long.add(sentence)
         previous = sentence
     return False
@@ -340,16 +374,81 @@ def assess_deck_content(html_text: str, *, amazon_presence: str = "") -> list[st
         findings.append("placeholder price")
     if _SITE_TITLE_GATE_RE.search(visible):
         findings.append("site title")
+    if _INTERNAL_NOTE_RE.search(visible):
+        findings.append("internal note")
+    if _MISSING_IMAGE_RE.search(text):
+        findings.append("missing image")
+    if _GENERIC_ADVICE_RE.search(visible):
+        findings.append("generic findings")
+    if (
+        str(amazon_presence or "") == "present"
+        and 'name="anata-market-mode"' in text
+        and len(_LISTING_FINDING_RE.findall(text)) < 3
+    ):
+        findings.append("listing findings")
+    if _unmatched_product_title(text):
+        findings.append("unmatched product title")
     return findings
+
+
+def _norm_title(value: str) -> str:
+    from sales_support_agent.services.deck.formatting import strip_pack_text
+
+    text = strip_pack_text(html.unescape(value or ""))
+    return re.sub(r"\s+", " ", text).strip().casefold()
+
+
+def _unmatched_product_title(html_text: str) -> bool:
+    """True when a shown product title is not one of the Amazon listing titles."""
+
+    allowed_raw = html.unescape(_meta_values(html_text).get("anata-listing-titles", ""))
+    allowed = {_norm_title(part) for part in allowed_raw.split("||") if _norm_title(part)}
+    if not allowed:
+        return False
+    shown = re.findall(r"data-product-title=(['\"])(.*?)\1", html_text or "")
+    shown = [item[1] for item in shown]
+    for item in shown:
+        title = _norm_title(item)
+        if title and title not in allowed:
+            return True
+    return False
+
+
+def market_data_missing(summary: Any) -> bool:
+    """True when the deck has no market evidence to send on.
+
+    Missing or blocked evidence, an explicit insufficient flag, or zero
+    competitor rows all count. A summary that never recorded evidence
+    fields is left to the older Amazon default, except DTC mode, which
+    has no Helium 10 export unless one was marked sufficient.
+    """
+
+    data = dict(summary or {})
+    status = str(data.get("evidence_status") or "").strip().lower()
+    sufficient = data.get("market_evidence_sufficient")
+    mode = str(data.get("market_mode") or "").strip().lower()
+    rows = data.get("competitor_count")
+    if rows is None:
+        rows = data.get("market_listing_count")
+    try:
+        row_count = int(rows) if rows is not None and str(rows).strip() != "" else None
+    except (TypeError, ValueError):
+        row_count = None
+    if row_count == 0:
+        return True
+    if status in {"missing", "blocked"} or sufficient is False:
+        return True
+    if mode == "dtc" and status == "" and sufficient is not True:
+        return True
+    return False
 
 
 def public_deck_block_reason(summary: Any) -> str:
     """Why the public deck page would not return 200.
 
-    An empty string means the page would return 200. DTC mode, a deck with
-    no Amazon market export, is sendable when the content gate passes.
-    Amazon mode stays under review when that export was expected and is
-    missing. Either mode stays under review when the content gate fails.
+    An empty string means the page would return 200. A deck with no
+    market evidence is not auto-sent, in DTC or Amazon mode. Either mode
+    also stays under review when the content gate fails.
     """
 
     data = dict(summary or {})
@@ -364,15 +463,13 @@ def public_deck_block_reason(summary: Any) -> str:
         if detail:
             return f"Content gate failed: {detail}."
         return "Content gate failed."
-    mode = str(data.get("market_mode") or "").strip().lower()
-    if mode == "dtc":
-        return ""
-    sufficient = bool(data.get("market_evidence_sufficient", True))
-    status = str(data.get("evidence_status") or "ready").strip().lower()
-    if sufficient and status not in {"missing", "blocked"}:
+    if not market_data_missing(data):
         return ""
     reason = str(data.get("market_evidence_reason") or "").strip()
-    return reason or "The market comparison needs an internal review."
+    lead = "Needs market data before this deck can be sent."
+    if reason and "needs market data" not in reason.lower():
+        return f"{lead} {reason}"
+    return lead
 
 
 def public_deck_visitor_message(reason: str) -> str:

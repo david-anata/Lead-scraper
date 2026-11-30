@@ -11,7 +11,8 @@
       "campaign_volume": "",
       "ad_results": "Margins preserved",
       "url": "https://anatainc.com/case-studies/serovital",
-      "published": true
+      "published": true,
+      "categories": ["health", "vitamin", "supplement", "beauty"]
     },
     {
       "key": "ocean-rx",
@@ -23,7 +24,8 @@
       "campaign_volume": "49 Sponsored Products campaigns launched",
       "ad_results": "Ad clicks up 11x",
       "url": "https://anatainc.com/case-studies/ocean-rx",
-      "published": true
+      "published": true,
+      "categories": ["health", "vitamin", "supplement", "spirulina"]
     },
     {
       "key": "sonrei",
@@ -35,7 +37,8 @@
       "campaign_volume": "",
       "ad_results": "TACoS 14%",
       "url": "https://anatainc.com/case-studies/sonrei",
-      "published": true
+      "published": true,
+      "categories": ["skincare", "beauty", "makeup", "cosmetic", "cosmetics"]
     },
     {
       "key": "shadyvue",
@@ -47,7 +50,8 @@
       "campaign_volume": "",
       "ad_results": "61% more search terms converting",
       "url": "https://anatainc.com/case-studies/shadyvue",
-      "published": true
+      "published": true,
+      "categories": ["sunglasses", "eyewear"]
     },
     {
       "key": "velrose",
@@ -59,7 +63,8 @@
       "campaign_volume": "",
       "ad_results": "+502% Amazon revenue, year over year",
       "url": "https://anatainc.com/case-studies/velrose-lingerie",
-      "published": true
+      "published": true,
+      "categories": ["apparel", "lingerie", "fashion"]
     },
     {
       "key": "harvest-and-home",
@@ -71,7 +76,8 @@
       "campaign_volume": "",
       "ad_results": "+157% Amazon units ordered, year over year",
       "url": "https://anatainc.com/case-studies/harvest-and-home",
-      "published": true
+      "published": true,
+      "categories": ["home", "garden", "tarot", "oracle"]
     },
     {
       "key": "mybevi",
@@ -83,7 +89,8 @@
       "campaign_volume": "99 Sponsored Products campaigns launched, 73 in one month",
       "ad_results": "",
       "url": "https://anatainc.com/case-studies/mybevi",
-      "published": true
+      "published": true,
+      "categories": ["tumbler", "drinkware"]
     },
     {
       "key": "waiu",
@@ -95,7 +102,8 @@
       "campaign_volume": "",
       "ad_results": "+120% monthly revenue after the cooler launch",
       "url": "https://anatainc.com/case-studies/waiu",
-      "published": true
+      "published": true,
+      "categories": ["baby", "family"]
     }
   ]
 }

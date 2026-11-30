@@ -663,12 +663,15 @@ def _proof(payload: dict[str, Any], urls: dict[str, str]) -> str:
             f"<article class='proof'><p class='proof-name'>{_e(study.get('name'))}</p><h3>{_e(study.get('headline'))}</h3>"
             f"<p>{_e(case_study_detail(study, include_trial=offer_includes_trial_flag(payload)))}</p><dl class='facts'>{rows}</dl>{link}</article>"
         )
+    from sales_support_agent.services.deck.agency_sections import relevant_case_study
+
     extra = str(payload.get("case_study_url") or "").strip()
-    extra_html = (
-        f"<p class='resource'><a href='{_e(extra)}' target='_blank' rel='noreferrer'>More proof: the case study picked for this brand</a></p>"
-        if extra
-        else ""
-    )
+    picked = relevant_case_study(str(payload.get("category_label") or ""), str(payload.get("niche_keyword") or ""))
+    extra_html = ""
+    if picked and extra and extra == str(picked.get("url") or "").strip():
+        extra_html = (
+            f"<p class='resource'><a href='{_e(extra)}' target='_blank' rel='noreferrer'>More proof: the case study picked for this brand</a></p>"
+        )
     body = f"<div class='proofs'>{''.join(cards)}</div>{extra_html}{_source('Anata client results as published on anatainc.com')}"
     return _slide(7, "proof", "Proof", "Brands that run on Anata", body, urls)
 

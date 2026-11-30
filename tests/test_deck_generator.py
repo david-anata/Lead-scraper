@@ -827,11 +827,10 @@ class GrowthPlanTests(unittest.TestCase):
         # and the visible heading instead.
         self.assertNotIn('<section class="slide growth-plan-slide"', html)
         self.assertNotIn("Closing the gap", html)
-        # PR33: when the growth section is absent the rail item still
-        # renders, but as `.is-disabled` (30% opacity, click no-op) so the
-        # rail's wayfinding stays the same shape across decks.
-        self.assertIn("is-disabled", html)
-        self.assertIn('aria-disabled="true"', html)
+        # Sections that are not rendered are omitted from the rail, so the
+        # table of contents matches the deck.
+        self.assertNotIn(">Growth plan<", html)
+        self.assertNotIn("is-disabled", html)
 
     def test_estimate_target_units_falls_back_to_bsr_then_zero(self) -> None:
         """PR39: when target_row.units_sold is None, derive monthly units

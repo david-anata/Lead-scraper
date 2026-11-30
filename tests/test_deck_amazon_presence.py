@@ -528,7 +528,7 @@ class DeckAmazonStatusTests(unittest.TestCase):
                 )
                 self.assertEqual(html.count(line), 1, line)
                 self.assertIn("Which ASINs to focus on", html)
-                self.assertIn("Ads structure for the live catalog", html)
+                self.assertNotIn("Ads structure for the live catalog", html)
                 self.assertIn("tracks conversion", html.lower())
                 self.assertIn("images", html.lower())
                 for phrase in _LAUNCH_PHRASES:
@@ -558,7 +558,7 @@ class DeckAmazonStatusTests(unittest.TestCase):
         )
         # The generator replaces the injected lookup when the hero carries an ASIN.
         self.assertEqual(result.amazon_presence, PRESENT)
-        self.assertTrue(result.content_gate_passed, result.content_gate_findings)
+        self.assertIn("listing findings", result.content_gate_findings)
         self.assertIn("B0DY5F6862", html)
         self.assertNotIn("amazon launch plan", html.lower())
         self.assertNotIn("listing is live", html.lower())
@@ -582,7 +582,8 @@ class DeckAmazonStatusTests(unittest.TestCase):
             market_mode="dtc",
             amazon_status="present",
         )
-        self.assertIn("no market export was supplied", withheld.lower())
+        self.assertNotIn("no market export", withheld.lower())
+        self.assertIn("live listings", withheld.lower())
 
     def test_image_advice_and_cro_lines_are_printed_once(self) -> None:
         html = creative_html((

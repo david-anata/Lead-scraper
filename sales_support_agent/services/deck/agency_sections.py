@@ -65,9 +65,35 @@ def render_methodology_section() -> str:
     )
 
 
-def render_case_studies_section(case_study_url: str = "", *, include_trial: bool = True) -> str:
-    cards = []
+def relevant_case_study(*blobs: str) -> dict[str, Any] | None:
+    """The published case study whose categories match this brand, if one does."""
+
+    text = " ".join(str(blob or "") for blob in blobs).casefold()
+    if not text.strip():
+        return None
+    best: dict[str, Any] | None = None
+    best_score = 0
     for study in load_case_studies():
+        words = [str(word).casefold() for word in (study.get("categories") or []) if str(word).strip()]
+        score = sum(1 for word in words if word and word in text)
+        if score > best_score:
+            best = study
+            best_score = score
+    return best
+
+
+def render_case_studies_section(
+    case_study_url: str = "",
+    *,
+    include_trial: bool = True,
+    category: str = "",
+) -> str:
+    picked = relevant_case_study(category)
+    studies = list(load_case_studies())
+    if picked is not None:
+        studies.sort(key=lambda study: 0 if study.get("key") == picked.get("key") else 1)
+    cards = []
+    for study in studies:
         facts = "".join(
             f"<li><strong>{label}:</strong> {_e(study.get(key))}</li>"
             for label, key in (("Before", "before"), ("After", "after"), ("Campaign volume", "campaign_volume"), ("Ad results", "ad_results"))
@@ -78,17 +104,22 @@ def render_case_studies_section(case_study_url: str = "", *, include_trial: bool
             if study.get("published") and study.get("url")
             else ""
         )
+        label = ""
+        if picked is not None and study.get("key") == picked.get("key"):
+            label = '<p class="caption">Picked for this brand</p>'
         cards.append(
-            f'<div class="rec-card"><p class="eyebrow">{_e(study.get("name"))}</p><h3>{_e(study.get("headline"))}</h3>'
+            f'<div class="rec-card">{label}<p class="eyebrow">{_e(study.get("name"))}</p><h3>{_e(study.get("headline"))}</h3>'
             f'<p>{_e(case_study_detail(study, include_trial=include_trial))}</p>{f"<ul>{facts}</ul>" if facts else ""}{link}</div>'
         )
+    # A caller-supplied URL is shown only when it is the category match.
+    # The shared default link is never labeled as picked for this brand.
     extra = str(case_study_url or "").strip()
-    extra_html = (
-        f'<p class="caption" style="margin-top:16px"><a href="{_e(extra)}" target="_blank" rel="noreferrer">'
-        "More proof: the case study picked for this brand →</a></p>"
-        if extra
-        else ""
-    )
+    extra_html = ""
+    if picked and extra and extra == str(picked.get("url") or "").strip():
+        extra_html = (
+            f'<p class="caption" style="margin-top:16px"><a href="{_e(extra)}" target="_blank" rel="noreferrer">'
+            "More proof: the case study picked for this brand →</a></p>"
+        )
     return (
         '<section class="slide slide-proof" data-screen-label="09 Case studies">'
         + _head("Case studies", "Brands that run on Anata", "Anata client results as published on anatainc.com.")

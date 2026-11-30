@@ -400,10 +400,19 @@ def _format_display_date(value: date | datetime | str | None) -> str:
     except ValueError:
         return raw
 def _trim_text(value: str, limit: int) -> str:
+    """Shorten at a sentence or word boundary. Never cut a word in half."""
+
     cleaned = re.sub(r"\s+", " ", str(value or "")).strip()
     if len(cleaned) <= limit:
         return cleaned
-    return cleaned[: max(limit - 1, 1)].rstrip() + "…"
+    window = cleaned[:limit]
+    sentence_at = max(window.rfind(". "), window.rfind("? "), window.rfind("! "))
+    if sentence_at >= max(12, limit // 3):
+        return window[: sentence_at + 1].strip()
+    space = window.rfind(" ")
+    if space >= 8:
+        return window[:space].rstrip(" ,;:-") + "…"
+    return window.rstrip() + "…"
 _SITE_TITLE_NOISE = frozenset({
     "home",
     "home page",
@@ -591,13 +600,30 @@ def looks_like_site_title(title: str, brand: str = "") -> bool:
     return False
 
 
+_PACK_TEXT_RE = re.compile(
+    r"(?:,?\s*)?(?:"
+    r"\bpack of\s+\d+\b"
+    r"|\bset of\s+\d+\b"
+    r"|\b\d+\s*[- ]?(?:packs?|counts?|ct|pk|pcs|pieces)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def strip_pack_text(title: str) -> str:
+    """Drop a size or pack count pasted onto a product title."""
+
+    cleaned = _PACK_TEXT_RE.sub(" ", str(title or ""))
+    return re.sub(r"\s{2,}", " ", cleaned).strip(" -|,/")
+
+
 def usable_product_title(title: str, brand: str = "", fallback: str = "") -> str:
     """A product name safe to show as the listing. A site title becomes the fallback, or nothing."""
 
-    cleaned = strip_site_title_noise(title, brand=brand)
+    cleaned = strip_pack_text(strip_site_title_noise(title, brand=brand))
     if cleaned and not looks_like_site_title(title, brand) and not looks_like_site_title(cleaned, brand):
         return cleaned
-    alternate = strip_site_title_noise(fallback, brand=brand)
+    alternate = strip_pack_text(strip_site_title_noise(fallback, brand=brand))
     if alternate and not looks_like_site_title(fallback, brand) and not looks_like_site_title(alternate, brand):
         return alternate
     return ""

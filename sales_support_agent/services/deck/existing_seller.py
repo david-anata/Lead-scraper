@@ -15,14 +15,33 @@ import html
 from typing import Any
 
 
-def summary_text(brand: str) -> str:
+REVIEW_GROWTH_BELOW = 25
+WEAK_RATING_AT = 4.0
+
+
+def needs_review_growth(listings: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None) -> bool:
+    """True when the focus listing is too thin to call an established catalog."""
+
+    focus = focus_listing(listings)
+    reviews = (focus or {}).get("review_count")
+    return isinstance(reviews, int) and reviews < REVIEW_GROWTH_BELOW
+
+
+def summary_text(brand: str, *, review_growth: bool = False) -> str:
     """Executive summary. Does not repeat "already sells on Amazon"."""
 
     name = (brand or "This brand").strip() or "This brand"
+    if review_growth:
+        return (
+            f"The plan for {name} starts with review growth on the live listings. "
+            "The focus listing does not yet have the review base to treat as established. "
+            "The work is rating and review position, image slots on those ASINs, "
+            "and conversion tracking once Seller Central is connected."
+        )
     return (
         f"The plan for {name} is growth on the live catalog: which ASINs to focus on, "
         "where the rating and review count stand, listing and image improvements on those listings, "
-        "and an ads structure for the catalog that is already selling. "
+        "and ads once search data is connected for the catalog that is already selling. "
         "Anata's software tracks conversion on each ASIN once Seller Central is connected."
     )
 
@@ -105,7 +124,21 @@ def catalog_html(listings: list[dict[str, Any]] | tuple[dict[str, Any], ...] | N
             positions.append(f"{asin} is at {float(rating):.1f} stars.")
         elif isinstance(reviews, int):
             positions.append(f"{asin} has {_count_label(reviews, 'review')}.")
-    if focus_asin:
+    reviews = focus.get("review_count")
+    rating = focus.get("rating")
+    thin = isinstance(reviews, int) and reviews < REVIEW_GROWTH_BELOW
+    weak = isinstance(rating, (int, float)) and float(rating) <= WEAK_RATING_AT
+    if thin and focus_asin:
+        lead = (
+            f"{focus_asin} has {_count_label(reviews, 'review')}. "
+            "The next work is review growth on this listing."
+        )
+        if weak:
+            lead += (
+                f" {focus_asin} is at {float(rating):.1f} stars, "
+                "a weak spot to fix before adding traffic."
+            )
+    elif focus_asin:
         lead = f"Focus on {focus_asin} first. It has the strongest review base in the matched catalog."
     else:
         lead = "Focus on the listing with the strongest review base in the matched catalog."
@@ -180,6 +213,16 @@ def strength_line(listings: list[dict[str, Any]] | tuple[dict[str, Any], ...] | 
     asin = str(focus.get("asin") or "").strip() or "The focus listing"
     rating = focus.get("rating")
     reviews = focus.get("review_count")
+    if isinstance(reviews, int) and reviews < REVIEW_GROWTH_BELOW:
+        if isinstance(rating, (int, float)) and float(rating) <= WEAK_RATING_AT:
+            return (
+                f"{asin} is at {float(rating):.1f} stars from {_count_label(reviews, 'review')}. "
+                "That rating is a weak spot, and the review base still has to be built."
+            )
+        return (
+            f"{asin} has {_count_label(reviews, 'review')}. "
+            "Review growth comes before treating this catalog as established."
+        )
     if isinstance(rating, (int, float)) and isinstance(reviews, int):
         return (
             f"{asin} carries the strongest review base in the matched catalog, "
@@ -188,3 +231,86 @@ def strength_line(listings: list[dict[str, Any]] | tuple[dict[str, Any], ...] | 
     if isinstance(reviews, int):
         return f"{asin} carries the strongest review base in the matched catalog, with {_count_label(reviews, 'review')}."
     return f"{asin} is the listing to focus on in the matched catalog."
+
+
+def listing_findings(listings: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None) -> list[dict[str, str]]:
+    """Up to three findings that cite this brand's own listing facts.
+
+    Generic template advice is not included. A thin review count is framed
+    as review growth. A rating at or below 4.0 is named as a weak spot.
+    """
+
+    rows = _rows(listings)[:4]
+    focus = focus_listing(rows)
+    if not focus:
+        return []
+    asin = str(focus.get("asin") or "").strip() or "This listing"
+    title = str(focus.get("title") or "").strip()
+    rating = focus.get("rating")
+    reviews = focus.get("review_count")
+    images = focus.get("image_count")
+    price = str(focus.get("price") or "").strip()
+    cards: list[dict[str, str]] = []
+    if isinstance(reviews, int):
+        if reviews < REVIEW_GROWTH_BELOW:
+            cards.append({
+                "label": "Review base",
+                "head": f"{asin} has {_count_label(reviews, 'review')}",
+                "body": "Review growth is the next step on this listing. It is too thin to call an established catalog.",
+            })
+        else:
+            cards.append({
+                "label": "Review base",
+                "head": f"{asin} has {_count_label(reviews, 'review')}",
+                "body": "That review count is the base to build from on this ASIN.",
+            })
+    if isinstance(rating, (int, float)):
+        shown = f"{float(rating):.1f}"
+        if float(rating) <= WEAK_RATING_AT:
+            cards.append({
+                "label": "Rating",
+                "head": f"{asin} is at {shown} stars",
+                "body": f"A rating at or below {WEAK_RATING_AT:.1f} stars is a weak spot to fix before adding traffic.",
+            })
+        else:
+            cards.append({
+                "label": "Rating",
+                "head": f"{asin} is at {shown} stars",
+                "body": "The star rating on this listing is the conversion signal shoppers see first.",
+            })
+    if isinstance(images, int):
+        cards.append({
+            "label": "Images",
+            "head": f"{asin} shows {_count_label(images, 'image')}",
+            "body": (
+                "The image stack on this ASIN is short of a full set."
+                if images < 7
+                else "The image stack on this ASIN is full. Each frame should make one claim."
+            ),
+        })
+    if price:
+        cards.append({
+            "label": "Price",
+            "head": f"{asin} is listed at {price}",
+            "body": "The price is the amount on the live Amazon listing for this ASIN.",
+        })
+    if title and len(cards) < 3:
+        cards.append({
+            "label": "Title",
+            "head": title,
+            "body": f"The live title on {asin} is the claim shoppers read in search.",
+        })
+    for item in rows:
+        if len(cards) >= 3:
+            break
+        other = str(item.get("asin") or "").strip()
+        if not other or other == asin:
+            continue
+        other_reviews = item.get("review_count")
+        if isinstance(other_reviews, int):
+            cards.append({
+                "label": "Catalog",
+                "head": f"{other} has {_count_label(other_reviews, 'review')}",
+                "body": "That is a second listing in this brand's own catalog, not a category average.",
+            })
+    return cards[:3]

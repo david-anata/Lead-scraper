@@ -164,7 +164,7 @@ class ContentGateTests(unittest.TestCase):
             "market_evidence_sufficient": False,
             "market_evidence_reason": "No competitor market export was supplied.",
         }
-        self.assertEqual(public_deck_block_reason(dtc), "")
+        self.assertIn("Needs market data", public_deck_block_reason(dtc))
         amazon = dict(dtc, market_mode="amazon")
         self.assertIn("No competitor market export", public_deck_block_reason(amazon))
         failed = dict(dtc, content_gate_passed=False, content_gate_findings=["coverage zero"])
@@ -271,11 +271,12 @@ class EmptyMarketDeckTests(unittest.TestCase):
         with session_scope(session_factory) as session:
             run = session.execute(select(AutomationRun).where(AutomationRun.id == result.run_id)).scalar_one()
             summary = dict(run.summary_json or {})
+        self.assertIn("Amazon launch plan", str(summary.get("deck_html") or ""))
         page = client.get(
             f"/decks/{summary['deck_slug']}/{result.run_id}/{summary['export_token']}"
         )
-        self.assertEqual(page.status_code, 200, page.text[:800])
-        self.assertIn("Amazon launch plan", page.text)
+        self.assertEqual(page.status_code, 409, page.text[:800])
+        self.assertIn("needs market data", page.text.lower())
         self.assertNotIn("0 covered", page.text)
         self.assertNotIn("materials, size and fit", page.text)
         self.assertNotIn("usable primary image", page.text)
