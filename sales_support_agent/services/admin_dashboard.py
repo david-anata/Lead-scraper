@@ -5876,14 +5876,14 @@ def render_sales_deck_page(data: DashboardData, *, user: Optional[dict] = None, 
                   </div>
                   <div class="offer-editor" data-offer-index="1" data-term="To confirm" data-cta-text="Discuss platform signup">
                     <div class="offer-editor-top">
-                      <button type="button" class="offer-editor-toggle" aria-expanded="false">DYI</button>
+                      <button type="button" class="offer-editor-toggle" aria-expanded="false">DIY</button>
                       <label class="checkbox-label"><span>Include</span><span class="toggle-switch"><input type="checkbox" class="offer-enabled" checked /><span aria-hidden="true"></span></span></label>
                     </div>
                     <div class="offer-editor-body" hidden>
                       <div class="offer-editor-grid">
                         <label class="full-width">
                           Offer title
-                          <input type="text" class="offer-title" value="DYI" />
+                          <input type="text" class="offer-title" value="DIY" />
                         </label>
                         <label class="full-width">
                           Description

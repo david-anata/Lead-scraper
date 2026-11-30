@@ -160,6 +160,8 @@ class EmptyMarketDeckTests(unittest.TestCase):
         with session_scope(session_factory) as session:
             service = DeckGenerationService(_build_settings(), session)
             service.product_research.enrich_target_product = lambda _target: hero  # type: ignore[method-assign]
+            service.catalog_lookup = lambda _url: ()  # type: ignore[method-assign]
+            service.market_lookup = lambda query, brand="": None  # type: ignore[method-assign]
             result = service.generate_deck(
                 target_product_input="https://babaco.com",
                 include_recommended_plan=True,
@@ -167,7 +169,9 @@ class EmptyMarketDeckTests(unittest.TestCase):
             )
         self.assertEqual(result.evidence_status, "missing")
         self.assertFalse(result.market_evidence_sufficient)
-        self.assertTrue(result.content_gate_passed, result.content_gate_findings)
+        self.assertFalse(result.content_gate_passed)
+        for finding in ("no named products", "no product image", "no competitor data", "no keyword data"):
+            self.assertIn(finding, result.content_gate_findings)
         self.assertEqual(result.design_title, "Babaco Alarm Systems x anata strategy deck")
         with session_scope(session_factory) as session:
             run = session.execute(select(AutomationRun)).scalar_one()
@@ -223,21 +227,23 @@ class EmptyMarketDeckTests(unittest.TestCase):
         with session_scope(session_factory) as session:
             service = DeckGenerationService(_build_settings(), session)
             service.product_research.enrich_target_product = lambda _target: hero  # type: ignore[method-assign]
+            service.catalog_lookup = lambda _url: ()  # type: ignore[method-assign]
+            service.market_lookup = lambda query, brand="": None  # type: ignore[method-assign]
             result = service.generate_deck(
                 target_product_input="https://babaco.com",
                 include_recommended_plan=True,
                 growth_plan_inputs={},
             )
         self.assertEqual(result.market_mode, "dtc")
-        self.assertTrue(result.content_gate_passed, result.content_gate_findings)
+        self.assertFalse(result.content_gate_passed)
         with session_scope(session_factory) as session:
             run = session.execute(select(AutomationRun).where(AutomationRun.id == result.run_id)).scalar_one()
             summary = dict(run.summary_json or {})
         page = client.get(
             f"/decks/{summary['deck_slug']}/{result.run_id}/{summary['export_token']}"
         )
-        self.assertEqual(page.status_code, 200, page.text[:800])
-        self.assertIn("Amazon launch plan", page.text)
+        self.assertEqual(page.status_code, 409, page.text[:800])
+        self.assertIn("under review", page.text.lower())
         self.assertNotIn("0 covered", page.text)
         self.assertNotIn("materials, size and fit", page.text)
         self.assertNotIn("usable primary image", page.text)

@@ -2052,7 +2052,9 @@ def _render_deck_export(request: Request, run_id: int, token: str) -> Response:
         summary["last_viewed_at"] = str(external_summary.get("last_viewed_at", "") or "")
         run.summary_json = summary
         session.add(run)
-        return HTMLResponse(deck_html)
+        from sales_support_agent.services.deck.calendar import refresh_stale_follow_up
+
+        return HTMLResponse(refresh_stale_follow_up(deck_html))
 
 
 @router.get("/deck-exports/{run_id}/{token}", response_class=HTMLResponse)

@@ -218,7 +218,7 @@ class AdminDashboardTests(unittest.TestCase):
         html = render_sales_deck_page(dashboard)
         self.assertIn("deck-generator-form", html)
         self.assertIn('class="offer-title" value="DFY"', html)
-        self.assertIn('class="offer-title" value="DYI"', html)
+        self.assertIn('class="offer-title" value="DIY"', html)
         self.assertIn('data-term="To confirm"', html)
         self.assertIn('editor.dataset.term', html)
         self.assertIn('dsOfferList.innerHTML = _manualOfferListForSeed.innerHTML', html)

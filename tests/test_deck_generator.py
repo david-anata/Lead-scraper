@@ -827,11 +827,10 @@ class GrowthPlanTests(unittest.TestCase):
         # and the visible heading instead.
         self.assertNotIn('<section class="slide growth-plan-slide"', html)
         self.assertNotIn("Closing the gap", html)
-        # PR33: when the growth section is absent the rail item still
-        # renders, but as `.is-disabled` (30% opacity, click no-op) so the
-        # rail's wayfinding stays the same shape across decks.
-        self.assertIn("is-disabled", html)
-        self.assertIn('aria-disabled="true"', html)
+        # Sections that are not rendered are omitted. The rail does not keep
+        # a disabled growth item, and the numbers that remain are contiguous.
+        self.assertNotIn("is-disabled", html)
+        self.assertNotIn('aria-disabled="true"', html)
 
     def test_estimate_target_units_falls_back_to_bsr_then_zero(self) -> None:
         """PR39: when target_row.units_sold is None, derive monthly units
@@ -975,6 +974,8 @@ class GrowthPlanTests(unittest.TestCase):
                 _build_settings(), session,
                 amazon_client=_FakeAmazonClient(),
             )
+            service.catalog_lookup = lambda _url: ()
+            service.market_lookup = lambda query, brand="": None
             with mock.patch.object(
                 service.product_research,
                 "enrich_target_product",
@@ -2267,6 +2268,8 @@ class DeckGenerateLaunchFixesTests(unittest.TestCase):
     def _service(self, session, research):
         service = DeckGenerationService(_build_settings(), session, amazon_client=_FakeAmazonClient())
         service.product_research = research
+        service.catalog_lookup = lambda _url: ()
+        service.market_lookup = lambda query, brand="": None
         return service
 
     def _lookalike_competitors(self) -> bytes:

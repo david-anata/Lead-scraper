@@ -7,7 +7,7 @@ from sales_support_agent.services.deck.story import _section_offers
 
 def test_renamed_platform_offer_keeps_terms_through_normalization():
     cards = _default_offer_cards()
-    assert [card["title"] for card in cards] == ["DFY", "DYI"]
+    assert [card["title"] for card in cards] == ["DFY", "DIY"]
     assert (cards[0]["price"], cards[0]["commission"], cards[0]["baseline"]) == ("$3,000", "5%", "$10,000")
     cards[0]["enabled"] = False
     cards[1]["title"] = "My platform plan"

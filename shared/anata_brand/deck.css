@@ -208,10 +208,11 @@ a { color: inherit; }
   box-shadow: 0 1px 2px var(--anata-shadow);
 }
 .rail-item .num {
+  flex: 0 0 2.4em;
   font-size: 11px;
   font-weight: 700;
   color: var(--anata-muted);
-  width: 22px;
+  width: auto;
   letter-spacing: 0.04em;
   font-variant-numeric: tabular-nums;
 }
@@ -2156,6 +2157,22 @@ h2.slide-title {
   font-weight: 600;
   font-size: 12px;
   letter-spacing: -0.005em;
+}
+.gallery .gallery-item .meta .n.wrap {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: normal;
+  line-height: 1.35;
+}
+p.store-link {
+  margin: 18px 0 0;
+  font-size: 14px;
+}
+p.store-link a {
+  color: var(--anata-sky-deep);
+  font-weight: 600;
 }
 .gallery .gallery-item .meta .small,
 .gallery .gallery-item .meta .muted {

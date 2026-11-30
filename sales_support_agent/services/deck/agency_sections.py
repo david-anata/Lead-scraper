@@ -17,11 +17,12 @@ from sales_support_agent.services.deck.calendar import next_follow_up_date
 from typing import Any
 
 from sales_support_agent.services.deck.intelligence_v2 import (
+    B2B_CASE_STUDY_GAP,
     TRIAL_LABEL,
     _LOOP,
     _present,
+    case_studies_for_audience,
     case_study_detail,
-    load_case_studies,
 )
 
 _PILLARS = (
@@ -65,9 +66,25 @@ def render_methodology_section() -> str:
     )
 
 
-def render_case_studies_section(case_study_url: str = "", *, include_trial: bool = True) -> str:
+def render_case_studies_section(
+    case_study_url: str = "",
+    *,
+    include_trial: bool = True,
+    audience: str = "consumer",
+) -> str:
+    studies = case_studies_for_audience(audience)
+    if not studies:
+        if str(audience or "").strip().lower() == "b2b":
+            return ""
+        gap = "The published case studies are a different audience from this catalog, so those results are left out."
+        return (
+            '<section class="slide slide-proof" data-screen-label="09 Case studies">'
+            + _head("Case studies", "Brands that run on Anata", "Audience match")
+            + f"<p>{_e(gap)}</p>"
+            + "</section>"
+        )
     cards = []
-    for study in load_case_studies():
+    for study in studies:
         facts = "".join(
             f"<li><strong>{label}:</strong> {_e(study.get(key))}</li>"
             for label, key in (("Before", "before"), ("After", "after"), ("Campaign volume", "campaign_volume"), ("Ad results", "ad_results"))
@@ -104,15 +121,24 @@ def render_offer_section(
     generated: date,
     impact: str = "",
     include_trial: bool = True,
+    lead_with_agency: bool = False,
+    audience_note: str = "",
 ) -> str:
     """Offer slide.
 
     The free-trial card and the trial signup step render only when the
     selected offer includes a trial. A custom Agency fee does not get them.
     """
+    if lead_with_agency:
+        include_trial = False
     follow_up = next_follow_up_date(generated)
     follow_up_label = _e(follow_up.strftime("%A, %B %-d"))
-    follow_up_copy = _e(impact) if impact else "We review this analysis and your first sync together."
+    if impact:
+        follow_up_copy = _e(impact)
+    elif lead_with_agency:
+        follow_up_copy = _e("We review this plan and pick your launch products.")
+    else:
+        follow_up_copy = _e("We review this analysis and your first sync together.")
     booking_step = f"""
         <div class="next-step">
           <span class="num">Step {"3" if include_trial else "2"}</span>
@@ -148,16 +174,26 @@ def render_offer_section(
         follow_up_num = "2"
     else:
         trial_card = ""
-        heading = _head(
-            "Offer and pricing",
-            "Selected engagement",
-            "The commercial terms below are the offer selected for this brand.",
-        )
+        if lead_with_agency:
+            heading = _head(
+                "Offer and pricing",
+                "How this launch is run",
+                "The terms for this launch are on the card.",
+            )
+        else:
+            heading = _head(
+                "Offer and pricing",
+                "Selected engagement",
+                "The commercial terms below are the offer selected for this brand.",
+            )
         trial_step = ""
         follow_up_num = "1"
+    note = str(audience_note or "").strip()
+    note_html = f"<p>{_e(note)}</p>" if note else ""
     return f"""
     <section class="slide slide-offers" data-screen-label="10 Offer and pricing">
       {heading}
+      {note_html}
       <div class="offer-grid">{trial_card}{offer_cards_html}</div>
       <div class="next-steps">
         {trial_step}

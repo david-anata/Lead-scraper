@@ -88,6 +88,15 @@ def _section_market(payload: dict[str, Any]) -> str:
         "",
     ]
 
+    catalog = [item for item in (payload.get("catalog_products") or []) if isinstance(item, dict) and item.get("name")]
+    if catalog and not products:
+        parts.append("**Products published on the brand site:**")
+        parts.append("")
+        for item in catalog[:8]:
+            price = f" · {item.get('price')}" if item.get("price") else ""
+            parts.append(f"- **{item.get('name')}**{price}")
+        parts.append("")
+
     if products:
         total_rev = getattr(xray, "total_revenue", 0.0) or 0.0
         parts.append("**Top 5 listings on the visible market set:**")
@@ -340,7 +349,7 @@ def _section_offers(payload: dict[str, Any], plan_summary: str = "") -> str:
         "",
         text_fields.get("recommended_plan_summary")
             or plan_summary
-            or "Choose full agency support with DFY, or platform access with Anata onboarding through DYI.",
+            or "Choose full agency support with DFY, or platform access with Anata onboarding through DIY.",
         "",
     ]
     if offer_cards:
@@ -375,14 +384,14 @@ def _section_offers(payload: dict[str, Any], plan_summary: str = "") -> str:
 
     parts.append("---")
     parts.append("")
-    parts.append("**Next action:** discuss your engagement: Anata-managed execution with DFY or platform access and onboarding with DYI.")
+    parts.append("**Next action:** discuss your engagement: Anata-managed execution with DFY or platform access and onboarding with DIY.")
     parts.append("")
     parts.append(
         f"**Why now:** {text_fields.get('expected_impact_summary', '')}".strip()
     )
     parts.append("")
     parts.append(
-        "**Recommended next step:** DFY: align scope and schedule kickoff. DYI: confirm your platform subscription and schedule onboarding, then your team takes over execution."
+        "**Recommended next step:** DFY: align scope and schedule kickoff. DIY: confirm your platform subscription and schedule onboarding, then your team takes over execution."
     )
     parts.append("")
     return "\n".join(parts)
