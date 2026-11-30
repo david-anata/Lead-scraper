@@ -1377,6 +1377,20 @@ def slack_text(tracker: SalesCallTracker, prep: dict, timing_note: str) -> str:
     return "\n".join(kept)[:3500]
 
 
+def _draft_is_gone(exc: BaseException) -> bool:
+    """True only when Gmail says this draft id no longer exists."""
+
+    status = getattr(exc, "http_status", None)
+    if status == 404:
+        return True
+    return str(getattr(exc, "code", "") or "").lower() in {"not_found", "draft_not_found"}
+
+
+def _draft_pending(prep: dict) -> bool:
+    draft = prep.get("draft") if isinstance(prep.get("draft"), dict) else {}
+    return bool(draft.get("pending_update")) and bool(draft.get("id"))
+
+
 def _notify(slack: Any, gmail: Any, tracker: SalesCallTracker, prep: dict, now: datetime) -> dict:
     starts = None
     raw_start = str(prep.get("starts_at") or "")
@@ -1432,11 +1446,28 @@ def _notify(slack: Any, gmail: Any, tracker: SalesCallTracker, prep: dict, now: 
                 draft_state["to"] = DAVID_EMAIL
                 draft_state["skipped"] = ""
                 draft_state["updated"] = True
+                draft_state.pop("pending_update", None)
+                draft_state.pop("error", None)
+                replace_id = ""
+            else:
+                draft_state["id"] = replace_id
+                draft_state["to"] = DAVID_EMAIL
+                draft_state["pending_update"] = True
+                draft_state["error"] = str(result.get("reason") or "skipped")
                 replace_id = ""
         except Exception as exc:
             logger.warning("[call-prep] draft update failed: %s", type(exc).__name__)
             draft_state["error"] = type(exc).__name__
-            replace_id = ""
+            if _draft_is_gone(exc):
+                draft_state.pop("id", None)
+                draft_state.pop("pending_update", None)
+                replace_id = ""
+            else:
+                draft_state["id"] = replace_id
+                draft_state["to"] = DAVID_EMAIL
+                draft_state["skipped"] = ""
+                draft_state["pending_update"] = True
+                replace_id = ""
     if not draft_state.get("id") and (post or force_draft):
         if gmail is None or not gmail.is_configured():
             draft_state["skipped"] = "Gmail draft path is not configured."
@@ -1485,12 +1516,14 @@ def apply_booking(
     if existing is not None:
         prior = existing.state_json if isinstance(existing.state_json, dict) else {}
         saved = prior.get("ss-prep") if isinstance(prior.get("ss-prep"), dict) else {}
-        stale = prep_contains_banned_proof(saved)
+        stale = prep_contains_banned_proof(saved) or _draft_pending(saved)
+        draft = saved.get("draft") if isinstance(saved.get("draft"), dict) else {}
+        draft_settled = (draft.get("id") or draft.get("skipped")) and not draft.get("pending_update")
         finished = (
             saved.get("event_id") == booking.event_id
             and isinstance(saved.get("sections"), dict)
             and (saved.get("slack") or {}).get("posted_at")
-            and ((saved.get("draft") or {}).get("id") or (saved.get("draft") or {}).get("skipped"))
+            and draft_settled
             and not stale
             and not force
         )
@@ -1526,7 +1559,7 @@ def apply_booking(
     state = tracker.state_json if isinstance(tracker.state_json, dict) else {}
     current = state.get("ss-prep") if isinstance(state.get("ss-prep"), dict) else {}
     same_event = bool(current.get("event_id") and current.get("event_id") == booking.event_id)
-    refresh = force or prep_contains_banned_proof(current)
+    refresh = force or prep_contains_banned_proof(current) or _draft_pending(current)
     if same_event and isinstance(current.get("sections"), dict) and not refresh:
         prep = dict(current)
         action = "reused"

@@ -814,6 +814,125 @@ class PrepShapeTests(unittest.TestCase):
         self.assertIn("Deck: https://agent.anatainc.com/decks/example/9/token", updated["text"])
         self.assertIn("$12K/day to $33K/day", updated["text"])
 
+    def test_a_failed_draft_update_keeps_the_original_id(self) -> None:
+        booking = booking_from_event(NICK_EVENT)
+        assert booking is not None
+        slack = FakeSlack()
+
+        class FlakyGmail(FakeGmail):
+            def __init__(self) -> None:
+                super().__init__()
+                self.failures_left = 1
+
+            def update_draft(self, draft_id, *, to, subject, text, cc=()) -> dict:
+                self.updates.append({"id": draft_id, "to": to, "subject": subject, "text": text})
+                if self.failures_left:
+                    self.failures_left -= 1
+                    raise TimeoutError("gmail timed out")
+                return {"id": draft_id}
+
+        gmail = FlakyGmail()
+
+        def context_for(item, tracker=None):
+            return {"company": "Reincorporated", "abby_handled": {"rows": []}, "clickup": {}}
+
+        def notes_for(item, context):
+            from sales_support_agent.services.sales.call_script.prep import fallback_notes
+            return fallback_notes(item, context), "facts"
+
+        with session_scope(app.state.session_factory) as session:
+            run_prep(
+                session, now=NOW, bookings=[booking], source="google_calendar", gap="",
+                context_for=context_for, notes_for=notes_for, slack=slack, gmail=gmail,
+            )
+            tracker = session.query(SalesCallTracker).one()
+            state = dict(tracker.state_json)
+            prep = dict(state["ss-prep"])
+            sections = dict(prep["sections"])
+            sections["trial_pitch"] = ["Zantrex proof: grew revenue 40% within 30 days."]
+            prep["sections"] = sections
+            state["ss-prep"] = prep
+            tracker.state_json = state
+            session.flush()
+        with session_scope(app.state.session_factory) as session:
+            failed = run_prep(
+                session, now=NOW, bookings=[booking], source="google_calendar", gap="",
+                context_for=context_for, notes_for=notes_for, slack=slack, gmail=gmail,
+            )
+            stored = session.query(SalesCallTracker).one().state_json["ss-prep"]["draft"]
+        self.assertEqual(len(gmail.drafts), 1)
+        self.assertEqual(gmail.sent, [])
+        self.assertEqual(stored["id"], "draft-1")
+        self.assertTrue(stored["pending_update"])
+        self.assertEqual(stored["error"], "TimeoutError")
+        self.assertTrue(failed["bookings"][0]["draft"])
+        with session_scope(app.state.session_factory) as session:
+            retried = run_prep(
+                session, now=NOW, bookings=[booking], source="google_calendar", gap="",
+                context_for=context_for, notes_for=notes_for, slack=slack, gmail=gmail,
+            )
+            stored = session.query(SalesCallTracker).one().state_json["ss-prep"]["draft"]
+        self.assertEqual(retried["prepped"], 1)
+        self.assertEqual(len(gmail.drafts), 1)
+        self.assertEqual(len(gmail.updates), 2)
+        self.assertEqual(gmail.updates[1]["id"], "draft-1")
+        self.assertEqual(stored["id"], "draft-1")
+        self.assertNotIn("pending_update", stored)
+        self.assertEqual(gmail.sent, [])
+
+    def test_a_missing_draft_is_replaced_only_after_it_is_gone(self) -> None:
+        from sales_support_agent.integrations.gmail import GmailIntegrationError
+
+        booking = booking_from_event(NICK_EVENT)
+        assert booking is not None
+        slack = FakeSlack()
+
+        class MissingGmail(FakeGmail):
+            def update_draft(self, draft_id, *, to, subject, text, cc=()) -> dict:
+                self.updates.append({"id": draft_id})
+                raise GmailIntegrationError(
+                    stage="update_draft", message="not found", code="not_found", http_status=404,
+                )
+
+            def create_draft(self, *, to, subject, text, cc=()) -> dict:
+                self.drafts.append({"to": to, "subject": subject, "text": text})
+                return {"id": f"draft-{len(self.drafts)}"}
+
+        gmail = MissingGmail()
+
+        def context_for(item, tracker=None):
+            return {"company": "", "abby_handled": {"rows": []}, "clickup": {}}
+
+        def notes_for(item, context):
+            from sales_support_agent.services.sales.call_script.prep import fallback_notes
+            return fallback_notes(item, context), "facts"
+
+        with session_scope(app.state.session_factory) as session:
+            run_prep(
+                session, now=NOW, bookings=[booking], source="google_calendar", gap="",
+                context_for=context_for, notes_for=notes_for, slack=slack, gmail=gmail,
+            )
+            tracker = session.query(SalesCallTracker).one()
+            state = dict(tracker.state_json)
+            prep = dict(state["ss-prep"])
+            sections = dict(prep["sections"])
+            sections["who"] = "Zantrex was the proof."
+            prep["sections"] = sections
+            state["ss-prep"] = prep
+            tracker.state_json = state
+            session.flush()
+        with session_scope(app.state.session_factory) as session:
+            run_prep(
+                session, now=NOW, bookings=[booking], source="google_calendar", gap="",
+                context_for=context_for, notes_for=notes_for, slack=slack, gmail=gmail,
+            )
+            stored = session.query(SalesCallTracker).one().state_json["ss-prep"]["draft"]
+        self.assertEqual(len(gmail.updates), 1)
+        self.assertEqual(len(gmail.drafts), 2)
+        self.assertEqual(stored["id"], "draft-2")
+        self.assertNotIn("pending_update", stored)
+        self.assertEqual(gmail.sent, [])
+
     def test_an_unsent_deck_is_not_described_as_sent(self) -> None:
         from sales_support_agent.services.sales.call_script.prep import situation_summary
 
