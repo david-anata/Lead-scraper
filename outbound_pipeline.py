@@ -879,7 +879,64 @@ def names_non_shipping_product(value: Any) -> bool:
     return bool(_NON_SHIPPING_FACT_RE.search(text))
 
 
-def digital_product_reason(store: dict[str, Any], catalog: Any = None) -> str:
+def _store_catalog_hosts(store: dict[str, Any]) -> list[str]:
+    """Storefront host first, then any other host on the StoreLeads row."""
+
+    hosts: list[str] = []
+    for item in _store_pieces(store):
+        for raw in (
+            item.get("catalog_host"),
+            item.get("name"),
+            item.get("domain"),
+            item.get("website"),
+        ):
+            host = _catalog_host(str(raw or ""))
+            if host and host not in hosts:
+                hosts.append(host)
+    return hosts
+
+
+def _fetch_store_catalog(store: dict[str, Any]) -> Optional[list[dict[str, Any]]]:
+    """Public catalog for a raw StoreLeads row, or None when it cannot be read.
+
+    Sourcing calls company fit before enrichment. A digital-download app or
+    digital wording with no shipping weight must not reject the row until
+    this read has a chance to show physical goods.
+    """
+
+    hosts = _store_catalog_hosts(store)
+    if not hosts:
+        return None
+    # Same fetch function and host means one read per sourcing pass. A test
+    # that replaces fetch_public_catalog gets a new cache key.
+    cache: dict[tuple[int, str], Any] = getattr(_fetch_store_catalog, "_cache", {})
+    fetcher = fetch_public_catalog
+    empty = False
+    for host in hosts:
+        key = (id(fetcher), host)
+        if key in cache:
+            found = cache[key]
+        else:
+            try:
+                found = fetcher(host)
+            except Exception:  # noqa: BLE001 — timeout or a non-Shopify store
+                logger.info("[outbound] catalog unreadable for %s", host)
+                found = None
+            if len(cache) > 500:
+                cache.clear()
+            cache[key] = found
+            _fetch_store_catalog._cache = cache  # type: ignore[attr-defined]
+        if isinstance(found, dict) and isinstance(found.get("products"), list):
+            found = found["products"]
+        if isinstance(found, list):
+            if found:
+                return found
+            empty = True
+    return [] if empty else None
+
+
+def digital_product_reason(store: dict[str, Any], catalog: Any = None, *,
+                           _fetch: bool = True) -> str:
     """Why this store is not a physical-goods brand, or '' when it is.
 
     A readable catalog rejects ``digital`` when nothing ships, or when under
@@ -889,9 +946,12 @@ def digital_product_reason(store: dict[str, Any], catalog: Any = None) -> str:
     fees, deposits, and donations are not counted. A mix at or above half
     physical is kept.
 
-    When the catalog cannot be read, reject only if StoreLeads shows no
-    positive avg/max/min weight and the store has a digital-products app
-    or digital wording. An app by itself, with a weight on file, is kept.
+    A raw StoreLeads row has no catalog yet. Before the no-weight fallback
+    rejects a digital-download app or digital wording, the public catalog
+    is read. A physical catalog keeps the brand. When that catalog cannot
+    be read, reject only if StoreLeads shows no positive avg/max/min weight
+    and the store has a digital-products app or digital wording. An app by
+    itself, with a weight on file, is kept.
     """
 
     if not isinstance(store, dict):
@@ -916,6 +976,10 @@ def digital_product_reason(store: dict[str, Any], catalog: Any = None) -> str:
     if _has_shipping_weight(store):
         return ""
     if _has_digital_app(store) or _has_digital_wording(store):
+        if catalog is None and _fetch:
+            read = _fetch_store_catalog(store)
+            if read is not None:
+                return digital_product_reason(store, read, _fetch=False)
         return "digital"
     return ""
 

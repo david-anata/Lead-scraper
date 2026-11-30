@@ -167,6 +167,58 @@ def test_designers_oasis_catalog_is_digital_and_a_mix_is_kept():
     assert pipeline.digital_product_reason(mixed, mostly_files) == "digital"
 
 
+def test_sourcing_reads_a_physical_catalog_before_the_no_weight_fallback(monkeypatch):
+    """Raw StoreLeads rows have no catalog. Both campaign-source paths call
+    passes_company_fit on that row, so the read has to happen here.
+    """
+
+    calls: list[str] = []
+
+    def fetch(host):
+        calls.append(host)
+        if host == "soap.com":
+            return physical_with_ebook_app()[1]
+        if host == "notes.com":
+            return [_product("Floral Pattern Notebook", True), _product("Grid Notebook", True)]
+        return None
+
+    monkeypatch.setattr(pipeline, "fetch_public_catalog", fetch)
+    soap = _fit(
+        name="soap.com",
+        categories="Beauty",
+        description="Bar soap",
+        apps=[{"name": "E-book Download", "token": "ebook-download", "categories": ["Digital products"]}],
+    )
+    assert "catalog" not in soap and "avg_weight" not in soap
+    assert pipeline.passes_company_fit(soap)
+    assert pipeline.passes_company_fit(soap, require_niche=False)
+    assert pipeline.company_blocked_reason(soap) == ""
+    assert calls == ["soap.com"]
+
+    notes = _fit(
+        name="notes.com",
+        categories="Stationery",
+        description="Notebooks with floral patterns and lined pages",
+        merchant_name="Field Notes Co",
+    )
+    assert pipeline.store_niche(notes) == "family_gifts"
+    assert pipeline.passes_company_fit(notes)
+
+    monkeypatch.setattr(pipeline, "fetch_public_catalog", lambda _host: designers_oasis())
+    oasis = _fit(
+        name="shop.designersoasis.com",
+        categories="Home & Interior Decor",
+        apps=[{"name": "Digital Downloads"}],
+    )
+    assert not pipeline.passes_company_fit(oasis)
+    assert pipeline.company_blocked_reason(oasis) == "digital"
+
+    monkeypatch.setattr(pipeline, "fetch_public_catalog", lambda _host: None)
+    unread = _fit(name="files.com", categories="Beauty", apps=[{"name": "Digital Downloads"}])
+    assert pipeline.digital_product_reason(unread) == "digital"
+    assert not pipeline.passes_company_fit(unread)
+
+
 def test_ebook_app_keeps_physical_goods_and_does_not_reject_on_the_app_alone():
     store, catalog = physical_with_ebook_app()
     assert pipeline.digital_product_reason(store, catalog) == ""
