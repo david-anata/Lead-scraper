@@ -1211,6 +1211,95 @@ class DeckAmazonStatusTests(unittest.TestCase):
             )
         self.assertIn("different niches", " ".join(result.warnings).lower())
 
+    def test_a_long_product_description_does_not_dilute_a_real_niche_match(self) -> None:
+        """Thirty words of cooler marketing must not warn against cooler keywords."""
+
+        description = (
+            "This insulated travel cooler keeps expressed breast milk cold during storage "
+            "and commuting, with a compact bottle chamber, a secure lid, and space for "
+            "ice packs on overnight day trips."
+        )
+        self.assertGreaterEqual(len(description.split()), 30)
+        xray = (
+            "Product Details,ASIN,URL,Image URL,Brand,Price  $,ASIN Revenue,ASIN Sales,BSR,Ratings,Review Count,Category\n"
+            "Portable Breast Milk Cooler,B0MILK0001,https://www.amazon.com/dp/B0MILK0001,"
+            "https://m.media-amazon.com/images/I/milk.jpg,Waiu,39.00,50000,800,900,4.6,220,Coolers\n"
+        ).encode()
+        keywords = (
+            "Keyword Phrase,Search Volume,Keyword Sales\n"
+            "breast milk cooler,5000,200\n"
+            "portable milk cooler,1800,80\n"
+        ).encode()
+        session_factory = create_session_factory("sqlite:///:memory:")
+        init_database(session_factory)
+        hero = EnrichedHeroProduct(
+            asin="",
+            candidate_asin="",
+            brand_name="Waiu",
+            title="Waiu Portable Breast Milk Cooler",
+            source_url="https://waiu.example",
+            description=description,
+            price="",
+            dimensions="",
+            image_url="",
+            image_supported=False,
+            product_type="Breast milk cooler",
+            bsr=None,
+            rating=None,
+            review_count=None,
+            identity_source="website",
+            market_metrics_source="",
+            tags=(),
+            warnings=(),
+        )
+        with session_scope(session_factory) as session:
+            service = DeckGenerationService(_build_settings(), session)
+            service.product_research.enrich_target_product = lambda _target: hero  # type: ignore[method-assign]
+            service.amazon_lookup = lambda *_args, **_kwargs: AmazonPresence(status="unknown", source="unattributed")  # type: ignore[method-assign]
+            titled = service.generate_deck(
+                target_product_input="https://waiu.example",
+                brand_name="Waiu",
+                competitor_xray_csv_bytes=xray,
+                keyword_xray_csv_bytes=keywords,
+                include_recommended_plan=False,
+                growth_plan_inputs={},
+            )
+        self.assertNotIn("different niches", " ".join(titled.warnings).lower())
+
+        untitled = EnrichedHeroProduct(
+            asin="",
+            candidate_asin="",
+            brand_name="Waiu",
+            title="",
+            source_url="https://waiu.example",
+            description=description,
+            price="",
+            dimensions="",
+            image_url="",
+            image_supported=False,
+            product_type="",
+            bsr=None,
+            rating=None,
+            review_count=None,
+            identity_source="website",
+            market_metrics_source="",
+            tags=(),
+            warnings=(),
+        )
+        with session_scope(session_factory) as session:
+            service = DeckGenerationService(_build_settings(), session)
+            service.product_research.enrich_target_product = lambda _target: untitled  # type: ignore[method-assign]
+            service.amazon_lookup = lambda *_args, **_kwargs: AmazonPresence(status="unknown", source="unattributed")  # type: ignore[method-assign]
+            described = service.generate_deck(
+                target_product_input="https://waiu.example",
+                brand_name="Waiu",
+                competitor_xray_csv_bytes=xray,
+                keyword_xray_csv_bytes=keywords,
+                include_recommended_plan=False,
+                growth_plan_inputs={},
+            )
+        self.assertNotIn("different niches", " ".join(described.warnings).lower())
+
     def test_unknown_presence_makes_no_amazon_claim(self) -> None:
         result, html = self._generate(_presence(UNKNOWN))
         self.assertNotIn("not an Amazon seller", html)

@@ -265,12 +265,27 @@ def _name_the_category(lines: list[str], category: str) -> list[str]:
     ]
 
 
+def _niche_overlap(reference: set[str], other: set[str], *, against_other: bool) -> float:
+    """Share of the reference found in the upload, or the reverse.
+
+    ``against_other`` scores the upload's tokens that appear in the reference.
+    A long description then cannot shrink the ratio by adding unrelated words.
+    """
+
+    if not other:
+        return 1.0
+    shared = len(reference & other)
+    base = other if against_other else reference
+    return shared / max(len(base), 1)
+
+
 def _detect_niche_mismatch(
     *,
     target_title: str,
     keyword_report: Any,
     cerebro_report: Any,
     xray_report: Any,
+    against_upload: bool = False,
 ) -> str:
     """Return a warning string if the keyword/cerebro CSVs reference a different
     niche than the target product. Empty string when datasets look aligned."""
@@ -292,14 +307,10 @@ def _detect_niche_mismatch(
             xray_tokens |= _title_token_set(getattr(product, "title", ""))
 
     issues: list[str] = []
-    if keyword_tokens:
-        overlap = len(target_tokens & keyword_tokens) / max(len(target_tokens), 1)
-        if overlap < _NICHE_OVERLAP_THRESHOLD:
-            issues.append("keyword CSV")
-    if xray_tokens:
-        overlap = len(target_tokens & xray_tokens) / max(len(target_tokens), 1)
-        if overlap < _NICHE_OVERLAP_THRESHOLD:
-            issues.append("Xray CSV")
+    if keyword_tokens and _niche_overlap(target_tokens, keyword_tokens, against_other=against_upload) < _NICHE_OVERLAP_THRESHOLD:
+        issues.append("keyword CSV")
+    if xray_tokens and _niche_overlap(target_tokens, xray_tokens, against_other=against_upload) < _NICHE_OVERLAP_THRESHOLD:
+        issues.append("Xray CSV")
 
     if not issues:
         return ""
@@ -1118,6 +1129,7 @@ class DeckGenerationService:
         operator_category = str(category_label or "").strip()
         if operator_category.lower() == "this category":
             operator_category = ""
+        niche_against_upload = False
         if launch_source and operator_category:
             niche_reference = " ".join(
                 part
@@ -1125,16 +1137,17 @@ class DeckGenerationService:
                 if str(part or "").strip()
             )
         elif launch_source:
+            # Title and product type only. A long page description is not
+            # part of the denominator. It is the fallback when both are empty,
+            # scored from the upload side so extra sentences cannot dilute a match.
             niche_reference = " ".join(
                 part
-                for part in (
-                    hero_product.title,
-                    hero_product.description,
-                    hero_product.product_type,
-                    parsed_target.get("product_name", ""),
-                )
+                for part in (hero_product.title, hero_product.product_type)
                 if str(part or "").strip()
             )
+            if not niche_reference.strip():
+                niche_reference = str(hero_product.description or "").strip()
+                niche_against_upload = bool(niche_reference)
         else:
             niche_reference = display_title or hero_product.title or parsed_target.get("product_name", "")
         mismatch_warning = _detect_niche_mismatch(
@@ -1142,6 +1155,7 @@ class DeckGenerationService:
             keyword_report=keyword_report,
             cerebro_report=cerebro_report,
             xray_report=xray_report,
+            against_upload=niche_against_upload,
         )
         if mismatch_warning:
             warnings.append(mismatch_warning)
