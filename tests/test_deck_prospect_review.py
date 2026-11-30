@@ -298,6 +298,50 @@ class FindingTests(unittest.TestCase):
         self.assertNotIn("listing findings", assess_deck_content(deck, amazon_presence="present"))
         self.assertIn("listing findings", assess_deck_content('<meta name="anata-market-mode" content="dtc"><p>A seller.</p>', amazon_presence="present"))
         self.assertIn("generic findings", assess_deck_content("<p>Listing optimization is the unlock.</p>"))
+        earth = (
+            {
+                "asin": "B0C4Y6J1D1",
+                "title": "Earth Moon Magick Elemental Empath Oracle Card Set",
+                "rating": 4.7,
+                "review_count": 203,
+                "price": "$47.00",
+                "image_count": 7,
+            },
+            {
+                "asin": "B0DTYRPGZY",
+                "title": "Anima Tarot de Marseille Cards",
+                "rating": 3.8,
+                "review_count": 15,
+                "price": "$29.00",
+                "image_count": 5,
+            },
+        )
+        earth_cards = listing_findings(earth)
+        earth_blob = " ".join(card["body"] for card in earth_cards)
+        self.assertIn("B0DTYRPGZY", earth_blob)
+        self.assertIn("3.8", earth_blob)
+        self.assertIn("weak spot", earth_blob.lower())
+        xvive = (
+            {
+                "asin": "B07XVIVEU2",
+                "title": "Xvive U2 Guitar Wireless System",
+                "rating": 4.4,
+                "review_count": 2200,
+                "price": "$149.00",
+                "image_count": 6,
+            },
+            {
+                "asin": "B0XVIVE002",
+                "title": "Xvive U4 Monitor",
+                "rating": 4.6,
+                "review_count": 40,
+                "price": "$199.00",
+                "image_count": 4,
+            },
+        )
+        shared = {card["body"] for card in earth_cards} & {card["body"] for card in listing_findings(xvive)}
+        self.assertEqual(shared, set())
+        self.assertNotIn("conversion signal shoppers see first", earth_blob.lower())
 
 
 class ReviewGrowthTests(unittest.TestCase):
@@ -350,6 +394,56 @@ class GeneralizedCheckTests(unittest.TestCase):
             '<strong data-product-title="Xvive U4 Monitor">Xvive U4 Monitor</strong>'
         )
         self.assertNotIn("unmatched product title", assess_deck_content(shortened))
+        elemental = (
+            "Earth Moon Magick Elemental Empath Oracle Card Set - 52 Cards with Guidebook "
+            "Promotes Clarity, Spiritual Awakening - Recycled Paper Cards with Guide Book"
+        )
+        anima = (
+            "Earth Moon Magick - Anima Tarot de Marseille Cards – 78 Card Deck with Gold "
+            "Gilded Edges and Guidebook for Beginners and Experts – Animal & Floral Symbolism "
+            "Tarot Deck for Intuitive Readings"
+        )
+        jerky = "IChoose Sweet & Spicy Mushroom Jerky, Vegan Shiitake, 10 Count (8.8 Ounce (Pack of 1))"
+        cashews = (
+            "IChoose Go Nuts – Premium Cashews, High Protein Plant-Based Snack, 2 oz per Pack "
+            "(20 Packs, Black Pepper and Sea Salt)"
+        )
+        fwee = (
+            "fwee Lip & Cheek Blurry Pudding Pot, Buildable velvet color for everyday wear, "
+            "soft blur finish with a cushiony pot, shade range for lips and cheeks, "
+            "portable makeup for the bag and the desk, refill notes and extra shade names"
+        )
+        self.assertGreater(len(fwee), 180)
+        self.assertEqual(
+            usable_product_title(elemental, brand="Earth Moon Magick"),
+            "Earth Moon Magick Elemental Empath Oracle Card Set",
+        )
+        anima_title = usable_product_title(anima, brand="Earth Moon Magick")
+        self.assertNotEqual(anima_title, "Earth Moon Magick")
+        self.assertTrue(anima_title.startswith("Anima Tarot"))
+        jerky_title = usable_product_title(jerky, brand="IChoose")
+        self.assertNotIn("( )", jerky_title)
+        self.assertNotIn("8.8 Ounce", jerky_title)
+        cashew_title = usable_product_title(cashews, brand="IChoose")
+        self.assertNotIn("(,", cashew_title)
+        self.assertNotIn("( ,", cashew_title)
+        self.assertNotEqual(cashew_title, "IChoose")
+        fwee_title = usable_product_title(fwee, brand="fwee")
+        self.assertLess(len(fwee_title), 80)
+        self.assertIn("Blurry Pudding Pot", fwee_title)
+        self.assertNotIn("Buildable velvet", fwee_title)
+        wrong_segment = (
+            f'<meta name="anata-listing-titles" content="{elemental}">'
+            '<strong data-product-title="Recycled Paper Cards with Guide Book">'
+            "Recycled Paper Cards with Guide Book</strong>"
+        )
+        self.assertIn("unmatched product title", assess_deck_content(wrong_segment))
+        kept_front = (
+            f'<meta name="anata-listing-titles" content="{elemental}">'
+            '<strong data-product-title="Earth Moon Magick Elemental Empath Oracle Card Set">'
+            "Earth Moon Magick Elemental Empath Oracle Card Set</strong>"
+        )
+        self.assertNotIn("unmatched product title", assess_deck_content(kept_front))
 
 
 class CaseStudyTests(unittest.TestCase):

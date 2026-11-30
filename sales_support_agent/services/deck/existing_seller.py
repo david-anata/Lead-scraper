@@ -12,6 +12,7 @@ The listing roster is rendered by ``catalog_html`` and nowhere else.
 from __future__ import annotations
 
 import html
+import re
 from typing import Any
 
 
@@ -233,84 +234,117 @@ def strength_line(listings: list[dict[str, Any]] | tuple[dict[str, Any], ...] | 
     return f"{asin} is the listing to focus on in the matched catalog."
 
 
-def listing_findings(listings: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None) -> list[dict[str, str]]:
-    """Up to three findings that cite this brand's own listing facts.
+def _price_amount(item: dict[str, Any]) -> float | None:
+    match = re.search(r"\d+(?:\.\d+)?", str(item.get("price") or "").replace(",", ""))
+    if not match:
+        return None
+    return float(match.group(0))
 
-    Generic template advice is not included. A thin review count is framed
-    as review growth. A rating at or below 4.0 is named as a weak spot.
+
+def listing_findings(listings: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None) -> list[dict[str, str]]:
+    """Findings that compare this brand's own listings with each other.
+
+    Every listing at or below 4.0 stars is named, including one that is
+    not the review leader. The wording uses this catalog's ASINs and
+    numbers, so two brands do not share a finding sentence.
     """
 
     rows = _rows(listings)[:4]
     focus = focus_listing(rows)
     if not focus:
         return []
-    asin = str(focus.get("asin") or "").strip() or "This listing"
-    title = str(focus.get("title") or "").strip()
-    rating = focus.get("rating")
-    reviews = focus.get("review_count")
-    images = focus.get("image_count")
-    price = str(focus.get("price") or "").strip()
     cards: list[dict[str, str]] = []
-    if isinstance(reviews, int):
-        if reviews < REVIEW_GROWTH_BELOW:
-            cards.append({
-                "label": "Review base",
-                "head": f"{asin} has {_count_label(reviews, 'review')}",
-                "body": "Review growth is the next step on this listing. It is too thin to call an established catalog.",
-            })
-        else:
-            cards.append({
-                "label": "Review base",
-                "head": f"{asin} has {_count_label(reviews, 'review')}",
-                "body": "That review count is the base to build from on this ASIN.",
-            })
-    if isinstance(rating, (int, float)):
-        shown = f"{float(rating):.1f}"
-        if float(rating) <= WEAK_RATING_AT:
-            cards.append({
-                "label": "Rating",
-                "head": f"{asin} is at {shown} stars",
-                "body": f"A rating at or below {WEAK_RATING_AT:.1f} stars is a weak spot to fix before adding traffic.",
-            })
-        else:
-            cards.append({
-                "label": "Rating",
-                "head": f"{asin} is at {shown} stars",
-                "body": "The star rating on this listing is the conversion signal shoppers see first.",
-            })
-    if isinstance(images, int):
-        cards.append({
-            "label": "Images",
-            "head": f"{asin} shows {_count_label(images, 'image')}",
-            "body": (
-                "The image stack on this ASIN is short of a full set."
-                if images < 7
-                else "The image stack on this ASIN is full. Each frame should make one claim."
-            ),
-        })
-    if price:
-        cards.append({
-            "label": "Price",
-            "head": f"{asin} is listed at {price}",
-            "body": "The price is the amount on the live Amazon listing for this ASIN.",
-        })
-    if title and len(cards) < 3:
-        cards.append({
-            "label": "Title",
-            "head": title,
-            "body": f"The live title on {asin} is the claim shoppers read in search.",
-        })
+    seen: set[str] = set()
+
+    def _add(label: str, head: str, body: str) -> None:
+        if body in seen:
+            return
+        seen.add(body)
+        cards.append({"label": label, "head": head, "body": body})
+
+    ratings = [float(item["rating"]) for item in rows if isinstance(item.get("rating"), (int, float))]
+    best_rating = max(ratings) if ratings else None
     for item in rows:
-        if len(cards) >= 3:
-            break
-        other = str(item.get("asin") or "").strip()
-        if not other or other == asin:
+        rating = item.get("rating")
+        if not isinstance(rating, (int, float)) or float(rating) > WEAK_RATING_AT:
             continue
-        other_reviews = item.get("review_count")
+        asin = str(item.get("asin") or "").strip() or "This listing"
+        reviews = item.get("review_count")
+        review_bit = f" from {_count_label(reviews, 'review')}" if isinstance(reviews, int) else ""
+        gap = ""
+        if best_rating is not None and best_rating > float(rating):
+            gap = f" The highest rating in this catalog is {best_rating:.1f} stars."
+        _add(
+            "Rating",
+            f"{asin} is at {float(rating):.1f} stars",
+            f"{asin} is at {float(rating):.1f} stars{review_bit}. That rating is a weak spot at or below {WEAK_RATING_AT:.1f}.{gap}",
+        )
+    others = [item for item in rows if item is not focus]
+    focus_asin = str(focus.get("asin") or "").strip() or "The focus listing"
+    focus_reviews = focus.get("review_count")
+    focus_rating = focus.get("rating")
+    if others and isinstance(focus_reviews, int):
+        other = max(others, key=lambda item: int(item["review_count"]) if isinstance(item.get("review_count"), int) else -1)
+        other_asin = str(other.get("asin") or "").strip() or "the other listing"
+        other_reviews = other.get("review_count")
         if isinstance(other_reviews, int):
-            cards.append({
-                "label": "Catalog",
-                "head": f"{other} has {_count_label(other_reviews, 'review')}",
-                "body": "That is a second listing in this brand's own catalog, not a category average.",
-            })
-    return cards[:3]
+            rating_bit = f" at {float(focus_rating):.1f} stars" if isinstance(focus_rating, (int, float)) else ""
+            _add(
+                "Focus",
+                f"Push {focus_asin} ahead of {other_asin}",
+                f"Push {focus_asin} first{rating_bit}, with {_count_label(focus_reviews, 'review')} against {other_asin}'s {_count_label(other_reviews, 'review')}.",
+            )
+    priced = [(item, _price_amount(item)) for item in rows]
+    priced = [(item, amount) for item, amount in priced if amount is not None]
+    if len(priced) >= 2:
+        low = min(priced, key=lambda pair: pair[1])
+        high = max(priced, key=lambda pair: pair[1])
+        if low[0] is not high[0]:
+            low_asin = str(low[0].get("asin") or "").strip()
+            high_asin = str(high[0].get("asin") or "").strip()
+            _add(
+                "Price",
+                f"{low_asin} is priced below {high_asin}",
+                f"{low_asin} is listed at {low[0].get('price')} and {high_asin} is listed at {high[0].get('price')}.",
+            )
+    imaged = [item for item in rows if isinstance(item.get("image_count"), int)]
+    if len(imaged) >= 2:
+        thin = min(imaged, key=lambda item: int(item["image_count"]))
+        full = max(imaged, key=lambda item: int(item["image_count"]))
+        if thin is not full:
+            thin_asin = str(thin.get("asin") or "").strip()
+            full_asin = str(full.get("asin") or "").strip()
+            _add(
+                "Images",
+                f"{thin_asin} has fewer images than {full_asin}",
+                f"{thin_asin} shows {_count_label(int(thin['image_count']), 'image')} and {full_asin} shows {_count_label(int(full['image_count']), 'image')}.",
+            )
+    elif len(imaged) == 1 and len(cards) < 3:
+        only = imaged[0]
+        only_asin = str(only.get("asin") or "").strip()
+        _add(
+            "Images",
+            f"{only_asin} shows {_count_label(int(only['image_count']), 'image')}",
+            f"{only_asin} is the only listing with an image count here, at {_count_label(int(only['image_count']), 'image')}.",
+        )
+    if isinstance(focus_reviews, int) and len(cards) < 3:
+        _add(
+            "Reviews",
+            f"{focus_asin} has {_count_label(focus_reviews, 'review')}",
+            f"{focus_asin} has {_count_label(focus_reviews, 'review')} in this catalog.",
+        )
+    if isinstance(focus_rating, (int, float)) and len(cards) < 3:
+        _add(
+            "Rating",
+            f"{focus_asin} is at {float(focus_rating):.1f} stars",
+            f"{focus_asin} is at {float(focus_rating):.1f} stars in this catalog.",
+        )
+    if len(priced) == 1 and len(cards) < 3:
+        only, _amount = priced[0]
+        only_asin = str(only.get("asin") or "").strip()
+        _add(
+            "Price",
+            f"{only_asin} is listed at {only.get('price')}",
+            f"{only_asin} is listed at {only.get('price')} in this catalog.",
+        )
+    return cards[:4]

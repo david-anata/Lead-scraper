@@ -2018,11 +2018,13 @@ def _render_deck_export(request: Request, run_id: int, token: str) -> Response:
             )
         viewer_type = "internal" if str(request.query_params.get("viewer") or "").strip().lower() == "internal" else "external"
         from sales_support_agent.services.deck.quality import (
-            public_deck_block_reason,
+            content_gate_block_reason,
             public_deck_visitor_message,
         )
 
-        block_reason = public_deck_block_reason(summary) if viewer_type == "external" else ""
+        # Market-data holds apply when a new deck is sent, not when a saved
+        # deck is opened. A prospect who already has the link still sees it.
+        block_reason = content_gate_block_reason(summary) if viewer_type == "external" else ""
         if block_reason:
             reason = escape(public_deck_visitor_message(block_reason))
             return HTMLResponse(

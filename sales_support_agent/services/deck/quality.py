@@ -413,25 +413,37 @@ def _shown_listing_lacks_image(html_text: str) -> bool:
     return bool(_MISSING_IMAGE_RE.search(text))
 
 
-def _norm_title(value: str) -> str:
-    from sales_support_agent.services.deck.formatting import strip_pack_text, strip_site_title_noise
+def _plain_title(value: str) -> str:
+    """Case and whitespace only. The raw Amazon title is not cleaned first."""
 
-    text = strip_pack_text(strip_site_title_noise(html.unescape(value or "")))
+    text = html.unescape(value or "")
+    text = text.replace("\u2013", "-").replace("\u2014", "-")
     return re.sub(r"\s+", " ", text).strip().casefold()
 
 
+def _shown_matches_raw_title(shown: str, raw: str) -> bool:
+    """True when the shown title is the raw Amazon title or its leading segment."""
+
+    shown_title = _plain_title(shown)
+    raw_title = _plain_title(raw)
+    if not shown_title or not raw_title:
+        return False
+    if shown_title == raw_title:
+        return True
+    return raw_title.startswith(shown_title + " ") or raw_title.startswith(shown_title + " -") or raw_title.startswith(shown_title + ",")
+
+
 def _unmatched_product_title(html_text: str) -> bool:
-    """True when a shown product title is not one of the Amazon listing titles."""
+    """True when a shown product title is not one of the raw Amazon listing titles."""
 
     allowed_raw = html.unescape(_meta_values(html_text).get("anata-listing-titles", ""))
-    allowed = {_norm_title(part) for part in allowed_raw.split("||") if _norm_title(part)}
+    allowed = [part.strip() for part in allowed_raw.split("||") if part.strip()]
     if not allowed:
         return False
     shown = re.findall(r"data-product-title=(['\"])(.*?)\1", html_text or "")
-    shown = [item[1] for item in shown]
-    for item in shown:
-        title = _norm_title(item)
-        if title and title not in allowed:
+    for _quote, item in shown:
+        title = html.unescape(item).strip()
+        if title and not any(_shown_matches_raw_title(title, raw) for raw in allowed):
             return True
     return False
 
@@ -465,13 +477,8 @@ def market_data_missing(summary: Any) -> bool:
     return False
 
 
-def public_deck_block_reason(summary: Any) -> str:
-    """Why the public deck page would not return 200.
-
-    An empty string means the page would return 200. A deck with no
-    market evidence is not auto-sent, in DTC or Amazon mode. Either mode
-    also stays under review when the content gate fails.
-    """
+def content_gate_block_reason(summary: Any) -> str:
+    """Why a saved deck should not be shown. Market evidence is not checked here."""
 
     data = dict(summary or {})
     findings = [
@@ -480,11 +487,27 @@ def public_deck_block_reason(summary: Any) -> str:
         if str(item).strip()
     ]
     passed = bool(data.get("content_gate_passed", True)) and not findings
-    if not passed:
-        detail = ", ".join(findings)
-        if detail:
-            return f"Content gate failed: {detail}."
-        return "Content gate failed."
+    if passed:
+        return ""
+    detail = ", ".join(findings)
+    if detail:
+        return f"Content gate failed: {detail}."
+    return "Content gate failed."
+
+
+def public_deck_block_reason(summary: Any) -> str:
+    """Why a new deck should not be sent.
+
+    An empty string means the send can go out. A deck with no market
+    evidence is held at send time. A failed content gate is held too.
+    This is not the public page check. A deck that was already saved
+    keeps rendering for the prospect.
+    """
+
+    data = dict(summary or {})
+    content = content_gate_block_reason(data)
+    if content:
+        return content
     if not market_data_missing(data):
         return ""
     reason = str(data.get("market_evidence_reason") or "").strip()
@@ -495,9 +518,10 @@ def public_deck_block_reason(summary: Any) -> str:
 
 
 def public_deck_visitor_message(reason: str) -> str:
-    """The sentence an external visitor sees on the under-review page."""
+    """The sentence an external visitor sees on the under-review page.
 
-    text = str(reason or "").strip()
-    if text.lower().startswith("content gate"):
-        return "The deck still needs an internal review before it can be shared."
-    return text or "The market comparison needs an internal review."
+    The internal hold reason stays in the send log. It is not shown here.
+    """
+
+    del reason
+    return "The deck still needs an internal review before it can be shared."

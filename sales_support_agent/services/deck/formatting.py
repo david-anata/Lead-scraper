@@ -617,16 +617,77 @@ def strip_pack_text(title: str) -> str:
     return re.sub(r"\s{2,}", " ", cleaned).strip(" -|,/")
 
 
-def usable_product_title(title: str, brand: str = "", fallback: str = "") -> str:
-    """A product name safe to show as the listing. A site title becomes the fallback, or nothing."""
+_EMPTY_PAREN_RE = re.compile(r"\(\s*[,;/|]*\s*\)")
+_SIZE_TAIL_RE = re.compile(
+    r",?\s*\d+(?:\.\d+)?\s*(?:fl\.?\s*)?(?:ounces?|oz)\b",
+    re.IGNORECASE,
+)
+_LONG_TITLE = 100
 
-    cleaned = strip_pack_text(strip_site_title_noise(title, brand=brand))
-    if cleaned and not looks_like_site_title(title, brand) and not looks_like_site_title(cleaned, brand):
-        return cleaned
-    alternate = strip_pack_text(strip_site_title_noise(fallback, brand=brand))
-    if alternate and not looks_like_site_title(fallback, brand) and not looks_like_site_title(alternate, brand):
-        return alternate
-    return ""
+
+def _tidy_title_residue(title: str) -> str:
+    """Remove empty parentheses and size tails left after pack text is stripped."""
+
+    cleaned = strip_pack_text(title)
+    cleaned = _SIZE_TAIL_RE.sub(" ", cleaned)
+    cleaned = re.sub(r"\(\s*,\s*", "(", cleaned)
+    cleaned = _EMPTY_PAREN_RE.sub(" ", cleaned)
+    cleaned = re.sub(r"\(\s*\)", " ", cleaned)
+    cleaned = re.sub(r"\s{2,}", " ", cleaned)
+    cleaned = re.sub(r"\s+,", ",", cleaned)
+    cleaned = re.sub(r"\(\s+", "(", cleaned)
+    return cleaned.strip(" -|,/")
+
+
+def _title_segments(title: str) -> list[str]:
+    parts = [part.strip(" -|") for part in _SITE_TITLE_SPLIT_RE.split(title) if part.strip(" -|")]
+    return parts or [title.strip()]
+
+
+def _is_brand_only(title: str, brand: str) -> bool:
+    cleaned = _tidy_title_residue(title)
+    brand_clean = _clean_listing_title(brand)
+    if not cleaned or not brand_clean:
+        return False
+    return cleaned.casefold() == brand_clean.casefold()
+
+
+def usable_product_title(title: str, brand: str = "", fallback: str = "") -> str:
+    """A product name safe to show as the listing.
+
+    The product words at the front are kept. A brand-only fragment is not
+    shown. A long title keeps its first meaningful segment, and empty or
+    comma-only parentheses are removed. A site title becomes the fallback,
+    or nothing.
+    """
+
+    def _choose(value: str) -> str:
+        raw = _clean_listing_title(value)
+        if not raw or looks_like_site_title(raw, brand):
+            return ""
+        segments = _title_segments(raw)
+        long_title = len(raw) > _LONG_TITLE or any(len(part.split()) >= 8 for part in segments[1:])
+        if long_title and len(segments) > 1:
+            chosen = ""
+            for part in segments:
+                tidied = _tidy_title_residue(part)
+                if tidied and not _is_brand_only(tidied, brand):
+                    chosen = tidied
+                    break
+            return chosen
+        tidied = _tidy_title_residue(raw)
+        if long_title and "," in tidied:
+            head = _tidy_title_residue(tidied.split(",", 1)[0])
+            if len(head.split()) >= 3 and not _is_brand_only(head, brand):
+                return head
+        if not tidied or _is_brand_only(tidied, brand):
+            return ""
+        return tidied
+
+    chosen = _choose(title)
+    if chosen:
+        return chosen
+    return _choose(fallback)
 
 
 def price_label_is_placeholder(value: str) -> bool:

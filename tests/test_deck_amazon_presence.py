@@ -534,6 +534,7 @@ class DeckAmazonStatusTests(unittest.TestCase):
                 self.assertEqual(html.count(line), 1, line)
                 self.assertIn("Which ASINs to focus on", html)
                 self.assertNotIn("Ads structure for the live catalog", html)
+                self.assertNotIn("Catalog ads", html)
                 self.assertIn("tracks conversion", html.lower())
                 self.assertIn("images", html.lower())
                 for phrase in _LAUNCH_PHRASES:

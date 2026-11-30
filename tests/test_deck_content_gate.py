@@ -276,11 +276,11 @@ class EmptyMarketDeckTests(unittest.TestCase):
         page = client.get(
             f"/decks/{summary['deck_slug']}/{result.run_id}/{summary['export_token']}"
         )
-        self.assertEqual(page.status_code, 409, page.text[:800])
-        self.assertIn("needs market data", page.text.lower())
+        self.assertEqual(page.status_code, 200, page.text[:800])
+        self.assertIn("Amazon launch plan", page.text)
+        self.assertNotIn("needs market data", page.text.lower())
         self.assertNotIn("0 covered", page.text)
         self.assertNotIn("materials, size and fit", page.text)
-        self.assertNotIn("usable primary image", page.text)
 
         with session_scope(session_factory) as session:
             blocked = AutomationRun(
@@ -303,9 +303,10 @@ class EmptyMarketDeckTests(unittest.TestCase):
             session.flush()
             blocked_id = blocked.id
         blocked_page = client.get(f"/decks/amazon-gap/{blocked_id}/amazon-gap")
-        self.assertEqual(blocked_page.status_code, 409, blocked_page.text)
-        self.assertIn("still under review", blocked_page.text.lower())
-        self.assertIn("market export was expected", blocked_page.text.lower())
+        self.assertEqual(blocked_page.status_code, 200, blocked_page.text)
+        self.assertIn("Amazon deck with a missing export.", blocked_page.text)
+        self.assertNotIn("market export was expected", blocked_page.text.lower())
+        self.assertNotIn("needs market data", blocked_page.text.lower())
 
 
 class ProductJsonLdImageTests(unittest.TestCase):
