@@ -375,12 +375,12 @@ _SUPPLEMENT_OFF_CHANNEL_CPC = (
     "~$1.20–$1.81 (WordStream 2025 / Digital Applied 2026) and is modeled separately when ROAS-on-the-click is the objective."
 )
 _NEUTRAL_ON_CHANNEL_CPC = (
-    "Sponsored Products / Brands CPC is a planning assumption for the category. "
-    "No published category CPC benchmark is applied."
+    "Sponsored Products / Brands CPC is a planning assumption for the category, "
+    "to be replaced with first-party bid data."
 )
 _NEUTRAL_OFF_CHANNEL_CPC = (
     "Off-channel paid CPC is a planning assumption for storefront-link traffic, "
-    "not a direct-to-product-page category benchmark. No published category CPC figure is applied."
+    "separate from a direct product-page bid."
 )
 
 
@@ -990,9 +990,9 @@ def render_growth_plan_section(
         f"<p class='sub'>= {plan.target_units:,} units ÷ {plan.cvr_pct:.1f}% CVR</p>"
         if plan.current_sessions_known
         else (
-            "<p class='val'>Unknown</p><p class='sub'>No Amazon sessions yet — launch baseline</p>"
+            "<p class='sub'>No confirmed Amazon session baseline yet.</p>"
             if launch_mode
-            else "<p class='val'>Unknown</p><p class='sub'>Seller Central sessions or verified units required</p>"
+            else "<p class='sub'>Seller Central sessions are not confirmed yet.</p>"
         )
     )
     kpi_strip = (
@@ -1084,16 +1084,27 @@ def render_growth_plan_section(
             "Treat the session goal as the benchmark gap—not an approved spend plan—until "
             "price, conversion rate, and channel CPCs produce supportable economics.</div>"
         )
-    spend_summary = (
-        "<div class='spend-summary'>"
-        f"<div class='item'><div class='lab'>Paid media needed for full traffic gap</div><div class='val'>{_money(paid_media_spend)}</div></div>"
-        f"<div class='item'><div class='lab'>Steady-state monthly revenue</div><div class='val'>{_money(expected_revenue_steady)}</div></div>"
-        f"<div class='item'><div class='lab'>Implied TACOS</div><div class='val'>{implied_tacos_pct:.1f}%</div></div>"
-        f"<div class='item'><div class='lab'>{tacos_target_pct:.0f}% TACOS media budget</div><div class='val'>{_money(supported_media_budget)}</div></div>"
-        "</div>"
-        f"<p class='caption' style='margin-top:8px'>Steady-state monthly sessions: {steady_state_sessions:,}.</p>"
-        + (f"<p class='caption' style='margin-top:8px'>Affiliate fulfillment and commission costs ({_money(non_media_cost)}) are tracked separately and are not included in TACOS.</p>" if non_media_cost > 0 else "")
+    spend_items = ""
+    if paid_media_spend > 0:
+        spend_items += (
+            f"<div class='item'><div class='lab'>Paid media needed for full traffic gap</div><div class='val'>{_money(paid_media_spend)}</div></div>"
+        )
+    if expected_revenue_steady > 0:
+        spend_items += (
+            f"<div class='item'><div class='lab'>Steady-state monthly revenue</div><div class='val'>{_money(expected_revenue_steady)}</div></div>"
+            f"<div class='item'><div class='lab'>Implied TACOS</div><div class='val'>{implied_tacos_pct:.1f}%</div></div>"
+            f"<div class='item'><div class='lab'>{tacos_target_pct:.0f}% TACOS media budget</div><div class='val'>{_money(supported_media_budget)}</div></div>"
+        )
+    affiliate_note = (
+        f"<p class='caption' style='margin-top:8px'>Affiliate fulfillment and commission costs ({_money(non_media_cost)}) are tracked separately and are not included in TACOS.</p>"
+        if non_media_cost > 0
+        else ""
     )
+    session_caption = (
+        f"<p class='caption' style='margin-top:8px'>Steady-state monthly sessions: {steady_state_sessions:,}.</p>"
+    )
+    spend_box = f"<div class='spend-summary'>{spend_items}</div>" if spend_items else ""
+    spend_summary = spend_box + session_caption + affiliate_note
 
     return f"""
     <section class="slide growth-plan-slide">
@@ -1150,11 +1161,12 @@ def _render_channel_card(channel: GrowthChannel, *, activation_window: str = "")
         if channel.is_directional
         else ""
     )
-    cost_text = (
-        "SEO investment · no paid spend"
-        if channel.key == "organic"
-        else f"{_money(channel.monthly_cost)} / month"
-    )
+    if channel.key == "organic":
+        cost_text = "SEO investment, no paid spend"
+    elif channel.monthly_cost > 0:
+        cost_text = f"{_money(channel.monthly_cost)} / month"
+    else:
+        cost_text = "No paid spend in this scenario"
 
     # Outcome line: sessions → units → revenue
     if channel.expected_revenue > 0:

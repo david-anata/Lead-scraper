@@ -1076,6 +1076,230 @@ class DeckAmazonStatusTests(unittest.TestCase):
         self.assertIn("B0H5HNYNQW", warning)
         self.assertNotIn("Fresh Grain", warning)
 
+    def test_babaco_launch_deck_passes_the_gate_without_prospect_metrics(self) -> None:
+        """Run 3893: website target, unknown presence, competitor Xray, no target Xray."""
+
+        from sales_support_agent.services.deck import dataset as deck_dataset
+
+        xray = (
+            "Product Details,ASIN,URL,Image URL,Brand,Price  $,ASIN Revenue,ASIN Sales,BSR,Ratings,Review Count,Category\n"
+            "RVLock V4 Keyless RV Door Lock,B0RVLOCK001,https://www.amazon.com/dp/B0RVLOCK001,"
+            "https://m.media-amazon.com/images/I/41J1jg3rNGL.jpg,RVLock,149.99,180000,900,1200,4.4,640,Door Locks\n"
+            "Kohree Semi Trailer Door Lock,B0KOHREE01,https://www.amazon.com/dp/B0KOHREE01,"
+            "https://m.media-amazon.com/images/I/kohree.jpg,Kohree,89.99,95000,700,2400,4.2,210,Door Locks\n"
+        ).encode()
+        keywords = (
+            "Keyword Phrase,Search Volume,Keyword Sales\n"
+            "semi trailer door lock,4200,300\n"
+            "truck door lock,1800,120\n"
+        ).encode()
+
+        def reasoned(**_kwargs: object) -> dict[str, list[str]]:
+            return {
+                "seo": ["Use semi trailer door lock in the title."],
+                "cro": ["Abstract product shots underperform in this category."],
+                "creative": ["Show the lock on a trailer door."],
+            }
+
+        session_factory = create_session_factory("sqlite:///:memory:")
+        init_database(session_factory)
+        hero = EnrichedHeroProduct(
+            asin="",
+            candidate_asin="",
+            brand_name="Babaco Alarm Systems",
+            title="Home - Babaco Alarm Systems",
+            source_url="https://babaco.com",
+            description="Welcome to Babaco Alarm Systems.",
+            price="",
+            dimensions="",
+            image_url="",
+            image_supported=False,
+            product_type="",
+            bsr=None,
+            rating=None,
+            review_count=None,
+            identity_source="website",
+            market_metrics_source="",
+            tags=(),
+            warnings=(),
+        )
+        presence = AmazonPresence(status="unknown", source="unattributed", rejected_asins=("B0H4ZHBSSQ",))
+        original = deck_dataset.reason_listing_recommendations
+        deck_dataset.reason_listing_recommendations = reasoned
+        try:
+            with session_scope(session_factory) as session:
+                service = DeckGenerationService(_build_settings(), session)
+                service.product_research.enrich_target_product = lambda _target: hero  # type: ignore[method-assign]
+                service.amazon_lookup = lambda *_args, **_kwargs: presence  # type: ignore[method-assign]
+                result = service.generate_deck(
+                    target_product_input="https://babaco.com",
+                    brand_name="Babaco Alarm Systems",
+                    brand_website="https://babaco.com",
+                    category_label="Semi trailer and truck door locks (Amazon US search: semi trailer door lock)",
+                    competitor_xray_csv_bytes=xray,
+                    keyword_xray_csv_bytes=keywords,
+                    include_recommended_plan=True,
+                    growth_plan_inputs={},
+                )
+        finally:
+            deck_dataset.reason_listing_recommendations = original
+        with session_scope(session_factory) as session:
+            run = session.execute(select(AutomationRun)).scalar_one()
+            html = str((run.summary_json or {}).get("deck_html") or "")
+        self.assertEqual(result.market_mode, "dtc")
+        self.assertEqual(result.amazon_presence, "unknown")
+        self.assertTrue(result.content_gate_passed, result.content_gate_findings)
+        self.assertNotIn("$0.00", html)
+        self.assertNotIn(">$0<", html)
+        self.assertNotIn("this category", html.lower())
+        self.assertNotIn("niche export", html.lower())
+        self.assertNotIn('data-listing-image="missing"', html)
+        self.assertIn("https://m.media-amazon.com/images/I/kohree.jpg", html)
+        self.assertNotIn("different niches", " ".join(result.warnings).lower())
+        self.assertIn("underperform in Semi trailer", html)
+
+    def test_inferred_category_does_not_hide_a_keyword_mismatch(self) -> None:
+        """A breast-milk cooler site with hair-growth keywords must still warn.
+
+        The category label is inferred from the keyword file when the operator
+        leaves it blank. That label must not become the product reference.
+        """
+
+        xray = (
+            "Product Details,ASIN,URL,Image URL,Brand,Price  $,ASIN Revenue,ASIN Sales,BSR,Ratings,Review Count,Category\n"
+            "Biotin Hair Growth Shampoo,B0HAIR0001,https://www.amazon.com/dp/B0HAIR0001,"
+            "https://m.media-amazon.com/images/I/hair.jpg,Glow,24.00,80000,2000,400,4.5,900,Shampoo\n"
+        ).encode()
+        keywords = (
+            "Keyword Phrase,Search Volume,Keyword Sales\n"
+            "hair growth shampoo,9000,400\n"
+            "biotin shampoo for women,4200,180\n"
+        ).encode()
+        session_factory = create_session_factory("sqlite:///:memory:")
+        init_database(session_factory)
+        hero = EnrichedHeroProduct(
+            asin="",
+            candidate_asin="",
+            brand_name="Waiu",
+            title="Waiu Portable Breast Milk Cooler",
+            source_url="https://waiu.example",
+            description="Insulated cooler for expressed breast milk.",
+            price="",
+            dimensions="",
+            image_url="",
+            image_supported=False,
+            product_type="",
+            bsr=None,
+            rating=None,
+            review_count=None,
+            identity_source="website",
+            market_metrics_source="",
+            tags=(),
+            warnings=(),
+        )
+        with session_scope(session_factory) as session:
+            service = DeckGenerationService(_build_settings(), session)
+            service.product_research.enrich_target_product = lambda _target: hero  # type: ignore[method-assign]
+            service.amazon_lookup = lambda *_args, **_kwargs: AmazonPresence(status="unknown", source="unattributed")  # type: ignore[method-assign]
+            result = service.generate_deck(
+                target_product_input="https://waiu.example",
+                brand_name="Waiu",
+                competitor_xray_csv_bytes=xray,
+                keyword_xray_csv_bytes=keywords,
+                include_recommended_plan=False,
+                growth_plan_inputs={},
+            )
+        self.assertIn("different niches", " ".join(result.warnings).lower())
+
+    def test_a_long_product_description_does_not_dilute_a_real_niche_match(self) -> None:
+        """Thirty words of cooler marketing must not warn against cooler keywords."""
+
+        description = (
+            "This insulated travel cooler keeps expressed breast milk cold during storage "
+            "and commuting, with a compact bottle chamber, a secure lid, and space for "
+            "ice packs on overnight day trips."
+        )
+        self.assertGreaterEqual(len(description.split()), 30)
+        xray = (
+            "Product Details,ASIN,URL,Image URL,Brand,Price  $,ASIN Revenue,ASIN Sales,BSR,Ratings,Review Count,Category\n"
+            "Portable Breast Milk Cooler,B0MILK0001,https://www.amazon.com/dp/B0MILK0001,"
+            "https://m.media-amazon.com/images/I/milk.jpg,Waiu,39.00,50000,800,900,4.6,220,Coolers\n"
+        ).encode()
+        keywords = (
+            "Keyword Phrase,Search Volume,Keyword Sales\n"
+            "breast milk cooler,5000,200\n"
+            "portable milk cooler,1800,80\n"
+        ).encode()
+        session_factory = create_session_factory("sqlite:///:memory:")
+        init_database(session_factory)
+        hero = EnrichedHeroProduct(
+            asin="",
+            candidate_asin="",
+            brand_name="Waiu",
+            title="Waiu Portable Breast Milk Cooler",
+            source_url="https://waiu.example",
+            description=description,
+            price="",
+            dimensions="",
+            image_url="",
+            image_supported=False,
+            product_type="Breast milk cooler",
+            bsr=None,
+            rating=None,
+            review_count=None,
+            identity_source="website",
+            market_metrics_source="",
+            tags=(),
+            warnings=(),
+        )
+        with session_scope(session_factory) as session:
+            service = DeckGenerationService(_build_settings(), session)
+            service.product_research.enrich_target_product = lambda _target: hero  # type: ignore[method-assign]
+            service.amazon_lookup = lambda *_args, **_kwargs: AmazonPresence(status="unknown", source="unattributed")  # type: ignore[method-assign]
+            titled = service.generate_deck(
+                target_product_input="https://waiu.example",
+                brand_name="Waiu",
+                competitor_xray_csv_bytes=xray,
+                keyword_xray_csv_bytes=keywords,
+                include_recommended_plan=False,
+                growth_plan_inputs={},
+            )
+        self.assertNotIn("different niches", " ".join(titled.warnings).lower())
+
+        untitled = EnrichedHeroProduct(
+            asin="",
+            candidate_asin="",
+            brand_name="Waiu",
+            title="",
+            source_url="https://waiu.example",
+            description=description,
+            price="",
+            dimensions="",
+            image_url="",
+            image_supported=False,
+            product_type="",
+            bsr=None,
+            rating=None,
+            review_count=None,
+            identity_source="website",
+            market_metrics_source="",
+            tags=(),
+            warnings=(),
+        )
+        with session_scope(session_factory) as session:
+            service = DeckGenerationService(_build_settings(), session)
+            service.product_research.enrich_target_product = lambda _target: untitled  # type: ignore[method-assign]
+            service.amazon_lookup = lambda *_args, **_kwargs: AmazonPresence(status="unknown", source="unattributed")  # type: ignore[method-assign]
+            described = service.generate_deck(
+                target_product_input="https://waiu.example",
+                brand_name="Waiu",
+                competitor_xray_csv_bytes=xray,
+                keyword_xray_csv_bytes=keywords,
+                include_recommended_plan=False,
+                growth_plan_inputs={},
+            )
+        self.assertNotIn("different niches", " ".join(described.warnings).lower())
+
     def test_unknown_presence_makes_no_amazon_claim(self) -> None:
         result, html = self._generate(_presence(UNKNOWN))
         self.assertNotIn("not an Amazon seller", html)

@@ -205,7 +205,7 @@ class EmptyMarketDeckTests(unittest.TestCase):
             )
         self.assertEqual(result.evidence_status, "missing")
         self.assertFalse(result.market_evidence_sufficient)
-        self.assertIn("missing image", result.content_gate_findings)
+        self.assertNotIn("missing image", result.content_gate_findings)
         self.assertEqual(result.design_title, "Babaco Alarm Systems x anata strategy deck")
         with session_scope(session_factory) as session:
             run = session.execute(select(AutomationRun)).scalar_one()
