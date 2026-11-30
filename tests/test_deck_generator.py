@@ -1626,6 +1626,75 @@ class DeckRoutingTests(unittest.TestCase):
         self.assertEqual(brand_totals(shared, "revenue"), {"Acme": 2500.0})
         self.assertEqual(len(unique_listings(shared)), 1)
 
+    def test_brand_figures_resolve_the_parent_group_before_the_brand(self) -> None:
+        from types import SimpleNamespace
+
+        from sales_support_agent.services.deck.intelligence_v2 import brand_shares, build_findings, unique_listings
+        from sales_support_agent.services.deck.rendering import _aggregate_brands
+        from sales_support_agent.services.helium10 import brand_totals, total_for_field
+
+        def _row(
+            asin: str,
+            brand: str,
+            *,
+            revenue: float,
+            units: float,
+            parent_asin: str = "",
+            revenue_fallback: bool = True,
+            units_fallback: bool = True,
+        ) -> SimpleNamespace:
+            return SimpleNamespace(
+                asin=asin,
+                brand=brand,
+                parent_asin=parent_asin,
+                revenue=revenue,
+                units_sold=units,
+                parent_revenue=2500.0,
+                parent_units=100.0,
+                revenue_is_parent_fallback=revenue_fallback,
+                units_is_parent_fallback=units_fallback,
+                title=asin,
+                price_label="$10",
+                revenue_label=f"${revenue:,.2f}",
+                bsr_label="",
+            )
+
+        mixed = [
+            _row("B0ACME0400", "Acme", revenue=400.0, units=10.0, parent_asin="B0PARENT01", revenue_fallback=False, units_fallback=False),
+            _row("B0BLANK250", "", revenue=2500.0, units=100.0, parent_asin="B0PARENT01"),
+        ]
+        self.assertEqual(total_for_field(mixed, "revenue"), 2500)
+        self.assertEqual(brand_totals(mixed, "revenue"), {"Acme": 2500.0})
+        shares = brand_shares(mixed)
+        self.assertEqual([(row.brand, row.revenue, row.share) for row in shares], [("Acme", 2500.0, 100.0)])
+        buckets = _aggregate_brands(mixed)
+        self.assertEqual([bucket["brand"] for bucket in buckets], ["Acme"])
+        self.assertEqual(buckets[0]["total_revenue"], 2500.0)
+        shown = unique_listings(mixed)
+        self.assertEqual(len(shown), 1)
+        self.assertEqual(shown[0].brand, "Acme")
+        self.assertEqual(shown[0].revenue, 2500.0)
+        findings = build_findings({"xray_report": SimpleNamespace(products=mixed, total_revenue=2500.0)})
+        self.assertIn("Acme holds 100%", findings[0]["headline"])
+
+        separate = [
+            _row("B0ACME0001", "Acme", revenue=2500.0, units=100.0),
+            _row("B0OTHER001", "Other", revenue=2500.0, units=100.0),
+        ]
+        self.assertEqual(total_for_field(separate, "units"), 200)
+        self.assertEqual(total_for_field(separate, "revenue"), 5000)
+        self.assertEqual(brand_totals(separate, "revenue"), {"Acme": 2500.0, "Other": 2500.0})
+        self.assertEqual({row.asin for row in unique_listings(separate)}, {"B0ACME0001", "B0OTHER001"})
+
+        def _sums_match(products: list[SimpleNamespace]) -> None:
+            self.assertAlmostEqual(sum(brand_totals(products, "revenue").values()), total_for_field(products, "revenue"))
+            self.assertAlmostEqual(sum(brand_totals(products, "units").values()), total_for_field(products, "units"))
+            self.assertAlmostEqual(sum(row.revenue for row in brand_shares(products)), total_for_field(products, "revenue"))
+
+        _sums_match(mixed)
+        _sums_match(separate)
+        _sums_match(mixed + separate)
+
     def test_competitor_table_dedupes_by_parent_brand_and_units(self) -> None:
         """PR43: competitor Xrays often include the same parent SKU multiple
         times (one row per variant child). After the parser switch to Parent

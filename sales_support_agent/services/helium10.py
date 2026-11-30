@@ -339,7 +339,7 @@ def parse_xray_csv(content: bytes) -> Helium10XrayReport:
     # it is counted once per parent.
     total_revenue = total_for_field(products, "revenue")
     total_units = total_for_field(products, "units")
-    distinct_brand_count = len({(p.brand or "").strip().lower() for p in products if (p.brand or "").strip()})
+    distinct_brand_count = len({brand.casefold() for brand, _members in brand_assignments(products)})
     prices = [product.price for product in products if product.price is not None]
     bsrs = [product.bsr for product in products if product.bsr is not None]
     ratings = [product.rating for product in products if product.rating is not None]
@@ -833,26 +833,46 @@ def group_amount(children: Iterable[Any], field: str) -> float:
     return sum(float(getattr(row, value_attr, 0) or 0) for row in rows if _genuine(row))
 
 
-def brand_totals(products: Iterable[Any], field: str) -> dict[str, float]:
-    """Add each parent group's amount once, then file it under one brand.
+def _assigned_brand(rows: list[Any]) -> str:
+    """Brand that receives a resolved group.
 
-    A blank brand is Unbranded. Siblings that share a parent contribute that
-    group amount a single time, even when every sibling's brand cell is empty.
+    A blank sibling inherits the first known brand in the group. A group
+    with no brand name stays Unbranded.
+    """
+
+    named = next((row for row in rows if str(getattr(row, "brand", "") or "").strip()), None)
+    source = named if named is not None else rows[0]
+    return str(getattr(source, "brand", "") or "").strip() or "Unbranded"
+
+
+def brand_assignments(products: Iterable[Any]) -> list[tuple[str, list[Any]]]:
+    """File each parent group, then each parentless row, under one brand.
+
+    The amount is not summed here. Callers resolve it with ``group_amount``
+    for a parent group and with the row's own value when it has no parent.
+    """
+
+    groups, solos = _parent_groups(products)
+    assigned: list[tuple[str, list[Any]]] = [(_assigned_brand(group), group) for group in groups]
+    assigned.extend((_assigned_brand([product]), [product]) for product in solos)
+    return assigned
+
+
+def brand_totals(products: Iterable[Any], field: str) -> dict[str, float]:
+    """Add each parent group's amount once, then file it under the group's brand.
+
+    Blank-brand siblings inherit the group's known brand. A group with no
+    brand name stays Unbranded. Two groups of the same brand add together.
     """
 
     value_attr = _FIELD_SPEC[field][0]
-    groups, solos = _parent_groups(products)
     totals: dict[str, float] = {}
-
-    def _add(product: Any, amount: float) -> None:
-        brand = str(getattr(product, "brand", "") or "").strip() or "Unbranded"
+    for brand, members in brand_assignments(products):
+        if len(members) == 1 and _parent_count_key(members[0]) is None:
+            amount = float(getattr(members[0], value_attr, 0) or 0)
+        else:
+            amount = group_amount(members, field)
         totals[brand] = totals.get(brand, 0.0) + amount
-
-    for group in groups:
-        named = next((row for row in group if str(getattr(row, "brand", "") or "").strip()), group[0])
-        _add(named, group_amount(group, field))
-    for product in solos:
-        _add(product, float(getattr(product, value_attr, 0) or 0))
     return totals
 
 

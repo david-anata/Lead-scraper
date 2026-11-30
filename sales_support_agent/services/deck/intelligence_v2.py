@@ -193,7 +193,9 @@ def unique_listings(products: Iterable[Any]) -> list[Any]:
         if len(members) == 1:
             out.append(members[0])
             continue
-        primary = max(members, key=lambda item: float(getattr(item, "revenue", 0) or 0))
+        named = [item for item in members if str(getattr(item, "brand", "") or "").strip()]
+        pool = named or members
+        primary = max(pool, key=lambda item: float(getattr(item, "revenue", 0) or 0))
         out.append(
             _with_summed_amounts(
                 primary,
@@ -232,22 +234,25 @@ class BrandShare:
 
 
 def brand_shares(products: list[Any]) -> list[BrandShare]:
-    from sales_support_agent.services.helium10 import total_for_field
+    """Brand revenue after each parent group has been resolved once.
+
+    The brand and the amount come from ``brand_totals``. A blank sibling
+    is already inside the group's known brand, so this does not total a
+    brand's rows on their own.
+    """
+
+    from sales_support_agent.services.helium10 import brand_assignments, brand_totals, total_for_field
 
     listings = asin_listings(products)
+    revenue = brand_totals(listings, "revenue")
     total = total_for_field(listings, "revenue")
-    buckets: dict[str, list[Any]] = {}
-    labels: dict[str, str] = {}
-    for product in listings:
-        name = str(getattr(product, "brand", "") or "").strip()
-        if not name:
-            continue
-        buckets.setdefault(name.lower(), []).append(product)
-        labels.setdefault(name.lower(), name)
-    rows = []
-    for key, items in buckets.items():
-        revenue = total_for_field(items, "revenue")
-        rows.append(BrandShare(labels[key], len(items), revenue, share_pct(revenue, total)))
+    counts: dict[str, int] = {}
+    for brand, members in brand_assignments(listings):
+        counts[brand] = counts.get(brand, 0) + len(members)
+    rows = [
+        BrandShare(brand, counts.get(brand, 0), amount, share_pct(amount, total))
+        for brand, amount in revenue.items()
+    ]
     rows.sort(key=lambda row: row.revenue, reverse=True)
     return rows
 
@@ -321,9 +326,9 @@ def build_findings(payload: dict[str, Any]) -> list[dict[str, str]]:
     if xray is not None and market_ready:
         products = list(getattr(xray, "products", []) or [])
         listings = asin_listings(products)
-        total = float(getattr(xray, "total_revenue", 0) or 0) or sum(
-            float(getattr(product, "revenue", 0) or 0) for product in listings
-        )
+        from sales_support_agent.services.helium10 import total_for_field
+
+        total = float(getattr(xray, "total_revenue", 0) or 0) or total_for_field(listings, "revenue")
         shares = brand_shares(products)
         if total > 0 and shares and shares[0].share:
             findings.append(
@@ -589,9 +594,9 @@ def _market(payload: dict[str, Any], urls: dict[str, str]) -> str:
     products = list(getattr(xray, "products", []) or [])
     listings = asin_listings(products)
     display = unique_listings(products)
-    total = float(getattr(xray, "total_revenue", 0) or 0) or sum(
-        float(getattr(product, "revenue", 0) or 0) for product in listings
-    )
+    from sales_support_agent.services.helium10 import total_for_field
+
+    total = float(getattr(xray, "total_revenue", 0) or 0) or total_for_field(listings, "revenue")
     shares = [row for row in brand_shares(products) if row.share]
     bars = "".join(
         "<div class='bar-row'>"

@@ -315,17 +315,18 @@ def _session_views(products: list[Any]) -> list[Any]:
 
 
 def _aggregate_brands(products: list[Any]) -> list[dict[str, Any]]:
-    """Group XrayProducts by brand. Returns list of dicts ordered by total
-    revenue descending. Each dict has: brand, listing_count, total_revenue,
-    revenue_label, best_bsr, image_url, top_title."""
+    """Group XrayProducts by the brand that owns each resolved parent group.
+
+    Revenue and sessions come from ``brand_totals``. Listing count, price,
+    and BSR follow the same assignment, so a blank sibling rolls into the
+    group's known brand instead of an empty Unbranded row.
+    """
     by_brand: dict[str, dict[str, Any]] = {}
     from sales_support_agent.services.deck.intelligence_v2 import asin_listings
-    from sales_support_agent.services.helium10 import brand_totals
+    from sales_support_agent.services.helium10 import brand_assignments, brand_totals
 
-    for product in asin_listings(products):
-        brand_key = (getattr(product, "brand", "") or "Unbranded").strip() or "Unbranded"
-        revenue = float(getattr(product, "revenue", 0.0) or 0.0)
-        bsr = getattr(product, "bsr", None)
+    listed = asin_listings(products)
+    for brand_key, members in brand_assignments(listed):
         bucket = by_brand.setdefault(
             brand_key,
             {
@@ -341,19 +342,20 @@ def _aggregate_brands(products: list[Any]) -> list[dict[str, Any]]:
                 "estimated_sessions": 0,
             },
         )
-        bucket["listing_count"] += 1
-        price = getattr(product, "price", None)
-        if price is not None and price > 0:
-            bucket["price_total"] += price
-            bucket["price_count"] += 1
-        if bsr is not None and (bucket["best_bsr"] is None or bsr < bucket["best_bsr"]):
-            bucket["best_bsr"] = bsr
-        # Track the brand's top listing for the thumbnail/title preview.
-        if revenue > bucket["top_revenue"]:
-            bucket["top_revenue"] = revenue
-            bucket["image_url"] = getattr(product, "image_url", "") or ""
-            bucket["top_title"] = getattr(product, "title", "") or ""
-    listed = asin_listings(products)
+        for product in members:
+            revenue = float(getattr(product, "revenue", 0.0) or 0.0)
+            bsr = getattr(product, "bsr", None)
+            bucket["listing_count"] += 1
+            price = getattr(product, "price", None)
+            if price is not None and price > 0:
+                bucket["price_total"] += price
+                bucket["price_count"] += 1
+            if bsr is not None and (bucket["best_bsr"] is None or bsr < bucket["best_bsr"]):
+                bucket["best_bsr"] = bsr
+            if revenue > bucket["top_revenue"]:
+                bucket["top_revenue"] = revenue
+                bucket["image_url"] = getattr(product, "image_url", "") or ""
+                bucket["top_title"] = getattr(product, "title", "") or ""
     revenue_by_brand = brand_totals(listed, "revenue")
     sessions_by_brand = brand_totals(_session_views(listed), "sessions")
     for brand_key, bucket in by_brand.items():
