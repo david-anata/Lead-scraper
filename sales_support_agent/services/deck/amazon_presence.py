@@ -29,6 +29,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Any, Sequence
 
@@ -202,12 +203,10 @@ def _lookup(
     completed_empty = 0
     completed_with_rows = 0
     incomplete = False
-    matched: list[dict[str, Any]] = []
-    rejected: list[str] = []
-    seen: set[str] = set()
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    group_order: list[str] = []
     store_domain = False
     name_only_store = False
-    unattributed = False
     for term in terms:
         try:
             payload = search(term)
@@ -237,23 +236,42 @@ def _lookup(
         for item in results:
             if not isinstance(item, dict):
                 continue
-            key = str(item.get("asin") or "").strip() or _compact(item.get("title"))
-            if not key or key in seen:
+            asin = str(item.get("asin") or "").strip().upper()
+            title_key = _compact(item.get("title"))
+            key = f"asin:{asin}" if asin else f"title:{title_key}"
+            if key in {"asin:", "title:"}:
                 continue
-            seen.add(key)
-            if _is_corroborated(item, brand=brand, domain=domain, evidence=evidence):
-                matched.append(item)
-                if len(matched) >= 4:
-                    break
-                continue
-            if _is_name_hit(item, candidates, brand):
-                asin = str(item.get("asin") or "").strip()
-                if asin and asin not in rejected and len(rejected) < 8:
-                    rejected.append(asin)
-                continue
-            unattributed = True
-        if len(matched) >= 4:
-            break
+            bucket = grouped.get(key)
+            if bucket is None:
+                grouped[key] = [item]
+                group_order.append(key)
+            else:
+                bucket.append(item)
+
+    # Every query is finished before a row is kept or rejected. A thin first
+    # hit must not hide a later title, category, or brand-domain link for the
+    # same ASIN, and a full roster must not skip the remaining names.
+    matched: list[dict[str, Any]] = []
+    rejected: list[str] = []
+    unattributed = False
+    for key in group_order:
+        hits = grouped[key]
+        corroborated = [
+            hit for hit in hits
+            if _is_corroborated(hit, brand=brand, domain=domain, evidence=evidence)
+        ]
+        if corroborated:
+            matched.append(_preferred_hit(corroborated, evidence=evidence, brand=brand))
+            continue
+        if any(_is_name_hit(hit, candidates, brand) for hit in hits):
+            asin = next(
+                (str(hit.get("asin") or "").strip().upper() for hit in hits if str(hit.get("asin") or "").strip()),
+                "",
+            )
+            if asin and asin not in rejected and len(rejected) < 8:
+                rejected.append(asin)
+            continue
+        unattributed = True
 
     rejected_asins = tuple(rejected)
     if matched or store_domain:
@@ -388,45 +406,57 @@ _GENERIC_BRAND_TOKENS = frozenset({
 })
 
 
+def _identity(value: str) -> str:
+    """Letters and digits only, after NFKC and casefold.
+
+    "OXO", "Oxo", and "oxo" are the same brand field. The minimum-length
+    rule does not apply here; callers use it only for a prefix or a token.
+    """
+
+    text = unicodedata.normalize("NFKC", str(value or "")).casefold()
+    return re.sub(r"[^\w]+", "", text, flags=re.UNICODE)
+
+
 def _brand_field_aligns(candidates: list[str], brand_norm: str) -> bool:
     """True when the Amazon brand field is this prospect, not a shared first word.
 
-    Casing is ignored. "IChoose", "ICHOOSE", and "I Choose" compact to the
-    same value. A concatenated candidate such as "ichooseglobal" matches the
-    brand field "IChoose" because the leftover suffix is the generic word
-    "global". "Babaco" does not match "Babaco Alarm Systems": "alarm" and
-    "systems" are not generic suffixes, and words that merely appear in the
-    listing title do not complete the name.
+    Exact equality is decided first, including a name shorter than four
+    characters such as "OXO". A prefix or a leftover token still has to be
+    at least four characters, so "Babaco" does not match "Babaco Alarm
+    Systems". A generic suffix such as "audio" or "global" may still drop.
+    Words that merely appear in the listing title do not complete the name.
     """
 
     from outbound_amazon import _clean_name, _compact
 
-    if len(brand_norm) < 4:
+    field = _identity(brand_norm)
+    if not field:
         return False
-    generic_compacts = {_compact(token) for token in _GENERIC_BRAND_TOKENS}
+    generic_compacts = {_identity(token) for token in _GENERIC_BRAND_TOKENS}
     for cand in candidates:
         cleaned = _clean_name(cand)
-        cand_norm = _compact(cleaned)
-        if len(cand_norm) < 4:
-            continue
-        if brand_norm == cand_norm:
+        cand_norm = _identity(cand)
+        if field == cand_norm:
             return True
         core = _core_tokens(cleaned.split())
-        if core and _compact(" ".join(core)) == brand_norm:
+        if core and _identity(" ".join(core)) == field:
             return True
-        if cand_norm.startswith(brand_norm):
-            leftover = cand_norm[len(brand_norm):]
+        if len(field) < 4 or len(cand_norm) < 4:
+            continue
+        if cand_norm.startswith(field):
+            leftover = cand_norm[len(field):]
             if leftover in generic_compacts:
                 return True
         tokens = cleaned.split()
-        if not cand_norm.startswith(brand_norm):
+        compact_tokens = [_compact(token) for token in tokens]
+        if not cand_norm.startswith(field):
             continue
         acc = ""
         used = 0
-        for token in tokens:
+        for token in compact_tokens:
             acc += token
             used += 1
-            if acc == brand_norm:
+            if acc == field:
                 rest = tokens[used:]
                 if rest and all(token in _GENERIC_BRAND_TOKENS for token in rest):
                     return True
@@ -522,10 +552,20 @@ def _category_text(item: dict[str, Any]) -> str:
 
 
 def _brand_field(item: dict[str, Any]) -> str:
-    from outbound_amazon import _as_text, _compact, _first_present
+    from outbound_amazon import _as_text, _first_present
 
     value, _path = _first_present(item, ("brand", "brand_name", "manufacturer"))
-    return _compact(_as_text(value))
+    return _identity(_as_text(value))
+
+
+def _preferred_hit(hits: list[dict[str, Any]], *, evidence: set[str], brand: str) -> dict[str, Any]:
+    """The corroborating row with the most category language, then the longer title."""
+
+    def rank(hit: dict[str, Any]) -> tuple[int, int]:
+        title = str(hit.get("title") or hit.get("name") or "")
+        return (1 if _topic_overlaps(hit, evidence, brand) else 0, len(title))
+
+    return max(hits, key=rank)
 
 
 def _topic_overlaps(item: dict[str, Any], evidence: set[str], brand: str) -> bool:
@@ -571,12 +611,12 @@ def _is_name_hit(item: dict[str, Any], candidates: list[str], brand: str) -> boo
     if field and _brand_field_aligns([brand], field):
         return True
     tokens = _clean_name(brand).split()
-    if field and len(tokens) > 1 and field == _compact(tokens[0]) and len(field) >= 4:
+    if field and len(tokens) > 1 and field == _identity(tokens[0]) and len(field) >= 4:
         return True
     for cand in candidates:
         cleaned = _clean_name(cand)
-        cand_norm = _compact(cleaned)
-        if field and cand_norm and field == cand_norm and len(field) >= 4:
+        cand_norm = _identity(cand)
+        if field and cand_norm and field == cand_norm:
             return True
         if len(cand_norm) >= 4 and (title == cleaned or title.startswith(cleaned + " ")):
             return True
