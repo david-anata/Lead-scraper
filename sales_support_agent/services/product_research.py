@@ -1072,9 +1072,26 @@ def _fetch_shopify_product_data(source_url: str) -> dict[str, Any] | None:
     }
 
 
+_PRODUCT_IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif")
+
+
 def _store_image_is_icon(url: str) -> bool:
     name = url.rsplit("/", 1)[-1].lower()
     return any(token in name for token in ("icon", "logo", "favicon"))
+
+
+def _is_product_image_url(url: str) -> bool:
+    """True for an http(s) URL whose path is an image file.
+
+    An empty ``src`` must not be joined onto the page URL, and a category
+    link is not an image even when it is absolute.
+    """
+
+    cleaned = str(url or "").strip()
+    if not cleaned.lower().startswith(("http://", "https://")):
+        return False
+    path = urlparse(cleaned).path.lower()
+    return path.endswith(_PRODUCT_IMAGE_EXTENSIONS)
 
 
 def extract_storefront_products(content: str, base_url: str) -> list[dict[str, str]]:
@@ -1090,8 +1107,12 @@ def extract_storefront_products(content: str, base_url: str) -> list[dict[str, s
 
     def _add(name: str, image: str, description: str, url: str) -> None:
         cleaned_name = _clean_scraped_text(name)
-        image_url = urljoin(base_url, html_lib.unescape(image or "").replace("\\/", "/"))
-        if not cleaned_name or not image_url.startswith("http") or cleaned_name.lower() in seen:
+        raw_image = html_lib.unescape(image or "").replace("\\/", "/").strip()
+        # urljoin(base, "") returns the page itself. That is not a product image.
+        if not cleaned_name or not raw_image or cleaned_name.lower() in seen:
+            return
+        image_url = urljoin(base_url, raw_image)
+        if not _is_product_image_url(image_url) or _store_image_is_icon(image_url):
             return
         seen.add(cleaned_name.lower())
         products.append(
@@ -1187,17 +1208,18 @@ def _fetch_generic_page_data(source_url: str) -> dict[str, Any]:
     category = _clean_scraped_text(_extract_first(content, r'"category"\s*:\s*"([^"]+)"'))
     catalog = extract_storefront_products(content, source_url)
     if catalog and not product_image:
-        hero_card = next((item for item in catalog if not _store_image_is_icon(item["image_url"])), catalog[0])
-        title = hero_card["name"] or title
-        image_url = hero_card["image_url"] or image_url
-        image_supported = bool(hero_card["image_url"]) and not _store_image_is_icon(hero_card["image_url"])
-        if hero_card["description"]:
-            description = hero_card["description"]
-        if not category:
-            category = hero_card["name"]
-        others = [item["name"] for item in catalog if item["name"] and item["name"] != hero_card["name"]]
-        if others:
-            description = (description + " " if description else "") + "Also on the store: " + ", ".join(others[:6]) + "."
+        hero_card = next((item for item in catalog if _is_product_image_url(item.get("image_url", ""))), None)
+        if hero_card:
+            title = hero_card["name"] or title
+            image_url = hero_card["image_url"]
+            image_supported = True
+            if hero_card["description"]:
+                description = hero_card["description"]
+            if not category:
+                category = hero_card["name"]
+            others = [item["name"] for item in catalog if item["name"] and item["name"] != hero_card["name"]]
+            if others:
+                description = (description + " " if description else "") + "Also on the store: " + ", ".join(others[:6]) + "."
     if not title:
         warnings.append("Website target page did not expose a parseable title.")
     return {

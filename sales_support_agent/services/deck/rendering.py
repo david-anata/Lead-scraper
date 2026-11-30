@@ -277,11 +277,11 @@ def _aggregate_brands(products: list[Any]) -> list[dict[str, Any]]:
     revenue descending. Each dict has: brand, listing_count, total_revenue,
     revenue_label, best_bsr, image_url, top_title."""
     by_brand: dict[str, dict[str, Any]] = {}
-    from sales_support_agent.services.deck.intelligence_v2 import unique_listings
+    from sales_support_agent.services.deck.intelligence_v2 import asin_listings
 
-    # Count each listing once; variant rows repeated parent revenue and pushed
-    # brand share past 100% (run 1607: Drift 113.1%).
-    for product in unique_listings(products):
+    # Brand totals add every child ASIN. Display collapse is a separate step
+    # and must not drop a variant's revenue from the brand share.
+    for product in asin_listings(products):
         brand_key = (getattr(product, "brand", "") or "Unbranded").strip() or "Unbranded"
         revenue = getattr(product, "revenue", 0.0) or 0.0
         bsr = getattr(product, "bsr", None)
