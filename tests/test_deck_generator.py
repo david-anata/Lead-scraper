@@ -1421,6 +1421,17 @@ class DeckRoutingTests(unittest.TestCase):
         self.assertEqual(report.products[0].parent_units, 5886.0)
         self.assertEqual(report.products[0].parent_revenue, 191533.0)
 
+        # Legacy Xray with no Parent Level columns → falls back to ASIN.
+        legacy_format = (
+            b'Product Details,ASIN,URL,Image URL,Brand,Price  $,'
+            b'ASIN Revenue,ASIN Sales,BSR,Ratings,Review Count\n'
+            b'"Old Listing",B0LEGACY01,https://amzn.com/dp/B0LEGACY01,,'
+            b'Brand,9.99,4995,500,1000,4.0,100\n'
+        )
+        report = parse_xray_csv(legacy_format)
+        self.assertEqual(report.products[0].units_sold, 500.0)
+        self.assertEqual(report.products[0].revenue, 4995.0)
+
     def test_sponsored_row_does_not_overwrite_organic_metrics_during_merge(self) -> None:
         from sales_support_agent.services.helium10 import parse_xray_csv, parse_xray_csvs
 
@@ -1506,16 +1517,49 @@ class DeckRoutingTests(unittest.TestCase):
         self.assertEqual(genuine_shown[0].revenue, 500)
         self.assertEqual(genuine_shown[0].units_sold, 40)
 
-        # Legacy Xray with no Parent Level columns → falls back to ASIN.
-        legacy_format = (
-            b'Product Details,ASIN,URL,Image URL,Brand,Price  $,'
-            b'ASIN Revenue,ASIN Sales,BSR,Ratings,Review Count\n'
-            b'"Old Listing",B0LEGACY01,https://amzn.com/dp/B0LEGACY01,,'
-            b'Brand,9.99,4995,500,1000,4.0,100\n'
+    def test_brand_sessions_match_the_product_row_and_count_a_parent_fallback_once(self) -> None:
+        from types import SimpleNamespace
+
+        from sales_support_agent.services.deck.rendering import _aggregate_brands, _estimated_sessions
+
+        priced = SimpleNamespace(
+            asin="B0SESS0001",
+            brand="Acme",
+            revenue=1500.0,
+            price=10.0,
+            units_sold=None,
+            parent_revenue=None,
+            parent_units=None,
+            revenue_is_parent_fallback=False,
+            units_is_parent_fallback=False,
+            bsr=None,
+            image_url="",
+            title="Priced lock",
         )
-        report = parse_xray_csv(legacy_format)
-        self.assertEqual(report.products[0].units_sold, 500.0)
-        self.assertEqual(report.products[0].revenue, 4995.0)
+        brand = _aggregate_brands([priced])[0]
+        self.assertEqual(_estimated_sessions(priced), 1000)
+        self.assertEqual(brand["estimated_sessions"], 1000)
+
+        def _child(asin: str) -> SimpleNamespace:
+            return SimpleNamespace(
+                asin=asin,
+                brand="Acme",
+                revenue=2500.0,
+                price=25.0,
+                units_sold=100.0,
+                parent_revenue=2500.0,
+                parent_units=100.0,
+                revenue_is_parent_fallback=True,
+                units_is_parent_fallback=True,
+                bsr=None,
+                image_url="",
+                title="Parent child",
+            )
+
+        children = [_child("B0FALL0001"), _child("B0FALL0002")]
+        grouped = _aggregate_brands(children)[0]
+        self.assertEqual(grouped["estimated_sessions"], _estimated_sessions(children[0]))
+        self.assertEqual(grouped["estimated_sessions"], int(round(100 / 0.15)))
 
     def test_competitor_table_dedupes_by_parent_brand_and_units(self) -> None:
         """PR43: competitor Xrays often include the same parent SKU multiple

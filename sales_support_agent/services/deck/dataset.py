@@ -529,6 +529,26 @@ def _compared_asin_count(competitor_asins: list[str], target_asin: str = "") -> 
     return len(seen) + 1
 
 
+def _resolved_keyword_rank(keyword: Any, asin: str) -> int | None:
+    """Rank for a specific ASIN, preferring its own Cerebro column.
+
+    ``Position (Rank)`` is the export's unnamed target. A listing found later
+    can instead be one of the named ASIN columns, and that column is the rank
+    that belongs to it.
+    """
+
+    target = str(asin or "").strip().upper()
+    if target:
+        for key, value in (getattr(keyword, "competitor_ranks", None) or {}).items():
+            if str(key or "").strip().upper() == target:
+                return value
+    return getattr(keyword, "target_rank", None)
+
+
+def _rank_is_top_20(rank: int | None) -> bool:
+    return rank is not None and 1 <= rank <= 20
+
+
 def _asin_comparison_phrase(count: int) -> str:
     """Combined label/value text for the ASIN comparison card."""
     noun = "ASIN" if count == 1 else "ASINs"
@@ -546,17 +566,24 @@ def _build_cerebro_metric_cards(
     if cerebro_report:
         compared = _compared_asin_count(list(cerebro_report.competitor_asins), target_asin)
         if target_listed:
+            ranks = [_resolved_keyword_rank(item, target_asin) for item in cerebro_report.keywords]
+            top_20 = sum(1 for rank in ranks if _rank_is_top_20(rank))
+            impression = sum(
+                int(item.search_volume or 0)
+                for item, rank in zip(cerebro_report.keywords, ranks)
+                if _rank_is_top_20(rank)
+            )
             comparison_phrase = _asin_comparison_phrase(compared)
             cards.extend(
                 [
                     {
                         "label": "Top-20 impression proxy",
-                        "value": _label_integer(cerebro_report.impression_proxy),
+                        "value": _label_integer(impression),
                         "meta": "Summed search volume where the target ranks 1-20 in the Cerebro set",
                     },
                     {
                         "label": "Tracked ranking keywords",
-                        "value": _label_integer(cerebro_report.top_20_ranked_keywords),
+                        "value": _label_integer(top_20),
                         "meta": "Keywords where the target currently ranks inside positions 1-20",
                     },
                     {
@@ -593,6 +620,7 @@ def _build_keyword_rows(
     reference_text: str = "",
     brand_name: str = "",
     domain: str = "",
+    target_asin: str = "",
 ) -> list[list[str]]:
     if cerebro_report and cerebro_report.keywords:
         keywords = list(cerebro_report.keywords)
@@ -618,10 +646,11 @@ def _build_keyword_rows(
                 _label_integer(keyword.keyword_sales),
             ]
             if target_listed:
+                rank = _resolved_keyword_rank(keyword, target_asin)
                 row.extend(
                     [
-                        _label_integer(keyword.target_rank),
-                        _label_integer(keyword.target_impression_proxy),
+                        _label_integer(rank),
+                        _label_integer(keyword.search_volume if _rank_is_top_20(rank) else 0),
                     ]
                 )
             rows.append(row)
@@ -710,6 +739,7 @@ def _build_seo_recommendations(
     target_listed: bool = True,
     reference_text: str = "",
     domain: str = "",
+    target_asin: str = "",
 ) -> list[str]:
     branded_reference = _brand_product_reference(brand_name)
     cleaned_title = _trim_text(_clean_listing_title(target_title), 60) or branded_reference
@@ -756,7 +786,7 @@ def _build_seo_recommendations(
         top_phrase = cerebro_phrases[0]
         top_term = next(item for item in cerebro_report.keywords if item.phrase == top_phrase)
         if target_listed:
-            rank_clause = f" and the target currently ranks {_label_integer(top_term.target_rank)}"
+            rank_clause = f" and the target currently ranks {_label_integer(_resolved_keyword_rank(top_term, target_asin))}"
         else:
             rank_clause = ""
         recommendations.insert(

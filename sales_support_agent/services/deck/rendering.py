@@ -99,7 +99,7 @@ def _render_keyword_table(rows: list[list[str]]) -> str:
         for row in body
     )
     return f"<thead><tr>{header_html}</tr></thead><tbody>{body_html}</tbody>"
-def _render_cerebro_rank_summary(cerebro_report: Helium10CerebroReport | None) -> str:
+def _render_cerebro_rank_summary(cerebro_report: Helium10CerebroReport | None, target_asin: str = "") -> str:
     """PR34: redesigned ranking-path renderer. Each rank bucket gets a
     horizontal bar (sky-deep on track), the keyword count + search-volume
     proxy aligned right. Reads as a stacked-bar instead of a bulleted list."""
@@ -113,8 +113,10 @@ def _render_cerebro_rank_summary(cerebro_report: Helium10CerebroReport | None) -
         # Position 0, a missing rank, and any rank past 50 share this bucket.
         ("Not ranked in top 50", "miss", 0, 0),
     ]
+    from sales_support_agent.services.deck.dataset import _resolved_keyword_rank
+
     for keyword in cerebro_report.keywords:
-        rank = keyword.target_rank
+        rank = _resolved_keyword_rank(keyword, target_asin)
         volume = keyword.search_volume or 0
         if rank is not None and 1 <= rank <= 5:
             i = 0
@@ -272,6 +274,45 @@ def _render_niche_summary_row(product: XrayProduct, total_revenue: float) -> str
     )
 
 
+def _session_views(products: list[Any]) -> list[Any]:
+    """One session fact per listing, marked when it came from a parent fallback.
+
+    The product row uses units / 0.15, then revenue / price / 0.15. A parent
+    unit or revenue figure copied onto every child is the same session number,
+    so the brand total must count it once.
+    """
+
+    from types import SimpleNamespace
+
+    views: list[Any] = []
+    for product in products:
+        units = float(getattr(product, "units_sold", 0) or 0)
+        has_units = units > 0
+        units_fallback = has_units and bool(getattr(product, "units_is_parent_fallback", False))
+        revenue_fallback = (not has_units) and bool(getattr(product, "revenue_is_parent_fallback", False))
+        fallback = units_fallback or revenue_fallback
+        parent_sessions = None
+        if units_fallback and getattr(product, "parent_units", None):
+            parent_sessions = float(product.parent_units) / 0.15
+        elif revenue_fallback and getattr(product, "parent_revenue", None) and getattr(product, "price", None):
+            price = float(product.price or 0)
+            if price > 0:
+                parent_sessions = (float(product.parent_revenue) / price) / 0.15
+        own = _estimated_sessions(product) or 0
+        views.append(
+            SimpleNamespace(
+                asin=getattr(product, "asin", ""),
+                brand=getattr(product, "brand", ""),
+                parent_units=getattr(product, "parent_units", None),
+                parent_revenue=getattr(product, "parent_revenue", None),
+                sessions=0 if fallback else own,
+                sessions_is_parent_fallback=fallback,
+                parent_sessions=parent_sessions,
+            )
+        )
+    return views
+
+
 def _aggregate_brands(products: list[Any]) -> list[dict[str, Any]]:
     """Group XrayProducts by brand. Returns list of dicts ordered by total
     revenue descending. Each dict has: brand, listing_count, total_revenue,
@@ -316,9 +357,7 @@ def _aggregate_brands(products: list[Any]) -> list[dict[str, Any]]:
     for brand_key, members in members_by_brand.items():
         bucket = by_brand[brand_key]
         bucket["total_revenue"] = total_for_field(members, "revenue")
-        units = total_for_field(members, "units")
-        if units > 0:
-            bucket["estimated_sessions"] = int(round(units / 0.15))
+        bucket["estimated_sessions"] = int(round(total_for_field(_session_views(members), "sessions")))
     return sorted(by_brand.values(), key=lambda r: r["total_revenue"], reverse=True)
 
 

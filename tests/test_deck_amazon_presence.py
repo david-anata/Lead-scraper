@@ -1158,6 +1158,82 @@ class DeckAmazonStatusTests(unittest.TestCase):
         self.assertNotIn("different niches", " ".join(result.warnings).lower())
         self.assertIn("underperform in Semi trailer", html)
 
+    def test_keyword_ranks_follow_the_asin_found_after_presence_lookup(self) -> None:
+        from sales_support_agent.services.deck import dataset as deck_dataset
+
+        xray = (
+            "Product Details,ASIN,URL,Image URL,Brand,Price  $,ASIN Revenue,ASIN Sales,BSR,Ratings,Review Count,Category\n"
+            "Kohree Semi Trailer Door Lock,B0KOHREE01,https://www.amazon.com/dp/B0KOHREE01,"
+            "https://m.media-amazon.com/images/I/kohree.jpg,Kohree,89.99,95000,700,2400,4.2,210,Door Locks\n"
+        ).encode()
+        cerebro = (
+            "Keyword Phrase,Search Volume,Position (Rank),Keyword Sales,B0FOUND001\n"
+            "semi trailer door lock,4200,22,100,4\n"
+        ).encode()
+        hero = EnrichedHeroProduct(
+            asin="",
+            candidate_asin="",
+            brand_name="Babaco Alarm Systems",
+            title="High Security Locks",
+            source_url="https://babaco.com",
+            description="Automatic high security locks for commercial vehicle doors.",
+            price="",
+            dimensions="",
+            image_url="https://babaco.com/wp-content/uploads/locks.png",
+            image_supported=True,
+            product_type="High Security Locks",
+            bsr=None,
+            rating=None,
+            review_count=None,
+            identity_source="website",
+            market_metrics_source="",
+            tags=(),
+            warnings=(),
+        )
+
+        def _deck(presence: AmazonPresence) -> str:
+            session_factory = create_session_factory("sqlite:///:memory:")
+            init_database(session_factory)
+            original = deck_dataset.reason_listing_recommendations
+            deck_dataset.reason_listing_recommendations = lambda **_kwargs: {"seo": [], "cro": [], "creative": []}
+            try:
+                with session_scope(session_factory) as session:
+                    service = DeckGenerationService(_build_settings(), session)
+                    service.product_research.enrich_target_product = lambda _target: hero  # type: ignore[method-assign]
+                    service.amazon_lookup = lambda *_args, **_kwargs: presence  # type: ignore[method-assign]
+                    service.generate_deck(
+                        target_product_input="https://babaco.com",
+                        brand_name="Babaco Alarm Systems",
+                        brand_website="https://babaco.com",
+                        category_label="Semi trailer and truck door locks",
+                        competitor_xray_csv_bytes=xray,
+                        cerebro_csv_bytes=cerebro,
+                        include_recommended_plan=False,
+                        growth_plan_inputs={},
+                    )
+            finally:
+                deck_dataset.reason_listing_recommendations = original
+            with session_scope(session_factory) as session:
+                run = session.execute(select(AutomationRun)).scalar_one()
+                return str((run.summary_json or {}).get("deck_html") or "")
+
+        found = _deck(
+            AmazonPresence(
+                status="present",
+                source="test",
+                listings=({"asin": "B0FOUND001", "title": "Babaco Trailer Door Lock", "brand": "Babaco"},),
+            )
+        )
+        self.assertIn("Target rank", found)
+        self.assertIn(">4<", found)
+        self.assertNotIn(">22<", found)
+        self.assertIn("Tracked ranking keywords", found)
+
+        missing = _deck(AmazonPresence(status="unknown", source="test", listings=()))
+        self.assertNotIn("Target rank", missing)
+        self.assertNotIn("Tracked ranking keywords", missing)
+        self.assertNotIn("Top-20 impression proxy", missing)
+
     def test_babaco_rerun_uses_asin_revenue_store_products_and_launch_keywords(self) -> None:
         """Run 3894: ASIN totals, variant merge, store catalog, launch keywords."""
 

@@ -344,7 +344,7 @@ def parse_xray_csv(content: bytes) -> Helium10XrayReport:
         average_price=_avg(prices),
         average_rating=_avg(ratings),
         search_results_count=len(products),
-        revenue_over_5000_count=sum(1 for product in products if (product.revenue or 0.0) >= 5000),
+        revenue_over_5000_count=count_at_or_above(products, "revenue", 5000),
         under_75_reviews_count=sum(1 for product in products if (product.review_count or 0) < 75),
         seller_country_distribution=_build_distribution(product.seller_country for product in products),
         size_tier_distribution=_build_distribution(product.size_tier for product in products),
@@ -754,6 +754,7 @@ def _fill_blank_fields(primary: dict[str, str], secondary: dict[str, str]) -> di
 _FIELD_SPEC: dict[str, tuple[str, str, str]] = {
     "revenue": ("revenue", "revenue_is_parent_fallback", "parent_revenue"),
     "units": ("units_sold", "units_is_parent_fallback", "parent_units"),
+    "sessions": ("sessions", "sessions_is_parent_fallback", "parent_sessions"),
 }
 
 
@@ -810,6 +811,15 @@ def total_for_field(products: Iterable[Any], field: str) -> float:
     """Market total for one field: each parent group once, then rows with no parent."""
 
     value_attr = _FIELD_SPEC[field][0]
+    groups, solos = _parent_groups(products)
+    return sum(group_amount(group, field) for group in groups) + sum(
+        float(getattr(product, value_attr, 0) or 0) for product in solos
+    )
+
+
+def _parent_groups(products: Iterable[Any]) -> tuple[list[list[Any]], list[Any]]:
+    """Split ASIN-unique rows into parent groups and rows that have no parent."""
+
     groups: dict[tuple[Any, ...], list[Any]] = {}
     order: list[tuple[Any, ...]] = []
     solos: list[Any] = []
@@ -828,9 +838,22 @@ def total_for_field(products: Iterable[Any], field: str) -> float:
             order.append(key)
             groups[key] = []
         groups[key].append(product)
-    total = sum(group_amount(groups[key], field) for key in order)
-    total += sum(float(getattr(product, value_attr, 0) or 0) for product in solos)
-    return total
+    return [groups[key] for key in order], solos
+
+
+def count_at_or_above(products: Iterable[Any], field: str, threshold: float) -> int:
+    """How many listings clear a threshold, counting a parent fallback once."""
+
+    value_attr, flag_attr, _parent_attr = _FIELD_SPEC[field]
+    groups, solos = _parent_groups(products)
+    count = 0
+    for group in groups:
+        if all(not getattr(row, flag_attr, False) for row in group):
+            count += sum(1 for row in group if float(getattr(row, value_attr, 0) or 0) >= threshold)
+        elif group_amount(group, field) >= threshold:
+            count += 1
+    count += sum(1 for row in solos if float(getattr(row, value_attr, 0) or 0) >= threshold)
+    return count
 
 
 def _prefer_richer_row(existing: dict[str, str] | None, candidate: dict[str, str]) -> dict[str, str]:
