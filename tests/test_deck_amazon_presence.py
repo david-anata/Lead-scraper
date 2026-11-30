@@ -1158,6 +1158,59 @@ class DeckAmazonStatusTests(unittest.TestCase):
         self.assertNotIn("different niches", " ".join(result.warnings).lower())
         self.assertIn("underperform in Semi trailer", html)
 
+    def test_inferred_category_does_not_hide_a_keyword_mismatch(self) -> None:
+        """A breast-milk cooler site with hair-growth keywords must still warn.
+
+        The category label is inferred from the keyword file when the operator
+        leaves it blank. That label must not become the product reference.
+        """
+
+        xray = (
+            "Product Details,ASIN,URL,Image URL,Brand,Price  $,ASIN Revenue,ASIN Sales,BSR,Ratings,Review Count,Category\n"
+            "Biotin Hair Growth Shampoo,B0HAIR0001,https://www.amazon.com/dp/B0HAIR0001,"
+            "https://m.media-amazon.com/images/I/hair.jpg,Glow,24.00,80000,2000,400,4.5,900,Shampoo\n"
+        ).encode()
+        keywords = (
+            "Keyword Phrase,Search Volume,Keyword Sales\n"
+            "hair growth shampoo,9000,400\n"
+            "biotin shampoo for women,4200,180\n"
+        ).encode()
+        session_factory = create_session_factory("sqlite:///:memory:")
+        init_database(session_factory)
+        hero = EnrichedHeroProduct(
+            asin="",
+            candidate_asin="",
+            brand_name="Waiu",
+            title="Waiu Portable Breast Milk Cooler",
+            source_url="https://waiu.example",
+            description="Insulated cooler for expressed breast milk.",
+            price="",
+            dimensions="",
+            image_url="",
+            image_supported=False,
+            product_type="",
+            bsr=None,
+            rating=None,
+            review_count=None,
+            identity_source="website",
+            market_metrics_source="",
+            tags=(),
+            warnings=(),
+        )
+        with session_scope(session_factory) as session:
+            service = DeckGenerationService(_build_settings(), session)
+            service.product_research.enrich_target_product = lambda _target: hero  # type: ignore[method-assign]
+            service.amazon_lookup = lambda *_args, **_kwargs: AmazonPresence(status="unknown", source="unattributed")  # type: ignore[method-assign]
+            result = service.generate_deck(
+                target_product_input="https://waiu.example",
+                brand_name="Waiu",
+                competitor_xray_csv_bytes=xray,
+                keyword_xray_csv_bytes=keywords,
+                include_recommended_plan=False,
+                growth_plan_inputs={},
+            )
+        self.assertIn("different niches", " ".join(result.warnings).lower())
+
     def test_unknown_presence_makes_no_amazon_claim(self) -> None:
         result, html = self._generate(_presence(UNKNOWN))
         self.assertNotIn("not an Amazon seller", html)

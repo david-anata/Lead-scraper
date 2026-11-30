@@ -1111,12 +1111,28 @@ class DeckGenerationService:
         short_name = usable_short_name(target_brand, short_name)
         display_title = scrub_scraped_page_chrome(display_title)
         # A homepage title such as "Home - Babaco Alarm Systems" does not
-        # describe the niche. When the operator named the category, compare
-        # the CSVs to that label, not to the scraped page title.
-        if launch_source and (category_label or resolved_category_label):
+        # describe the niche. An operator-typed category replaces it.
+        # resolved_category_label is not that override: with no operator
+        # label it is inferred from the keyword file, and comparing the
+        # file to itself would hide a mismatched upload.
+        operator_category = str(category_label or "").strip()
+        if operator_category.lower() == "this category":
+            operator_category = ""
+        if launch_source and operator_category:
             niche_reference = " ".join(
                 part
-                for part in (category_label, resolved_category_label, hero_product.product_type)
+                for part in (operator_category, hero_product.product_type)
+                if str(part or "").strip()
+            )
+        elif launch_source:
+            niche_reference = " ".join(
+                part
+                for part in (
+                    hero_product.title,
+                    hero_product.description,
+                    hero_product.product_type,
+                    parsed_target.get("product_name", ""),
+                )
                 if str(part or "").strip()
             )
         else:
