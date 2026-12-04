@@ -10,15 +10,19 @@ brands from active ``outbound_campaigns`` recipes first, oldest unenriched
 first and within that campaign's remaining ``daily_cap``, interleaved so
 one recipe cannot spend the run. Baseline and every other recipe follow,
 newest first. It finds up to two verified decision-makers per brand
-(Prospeo), writes an opening line, and adds them to Instantly. A recipe
-listed in ``RECIPE_CAMPAIGN_MAP`` goes to that campaign. ``icp_baseline``
-goes to AGENT SDR // MARCH '26. The enrich order does not change that
-routing and does not move a contact already in Instantly. Adding a lead
+(Prospeo), writes an opening line, and adds them to Instantly.
+``icp_baseline`` is enriched first, ahead of ``amz_off``, while its row
+is active. ``OUTBOUND_ROUTE_ALL_TO_AGENT_SDR`` defaults on: every contact
+except ``redo_partner``, ``sales_org``, revenue-band experiments, and
+``abby_reengage`` is added to AGENT SDR // MARCH '26. ``false``, ``0``,
+or ``off`` restores the campaign table and ``RECIPE_CAMPAIGN_MAP``. The
+enrich order does not move a contact already in Instantly. Adding a lead
 uses ``skip_if_in_workspace``, so a contact already in another campaign
-stays there. Filler recipes other than ``icp_baseline`` are queued unless
-stored signals prove a v2 recipe. ``OUTBOUND_INSTANTLY_CAMPAIGN_ID`` is
-not a destination, even when it still names Trial Offer Oct. AGENT SDR
-is not a fallback for an unmapped recipe, and this job does not unpause it.
+stays there. With the switch off, filler recipes other than
+``icp_baseline`` are queued unless stored signals prove a v2 recipe.
+``OUTBOUND_INSTANTLY_CAMPAIGN_ID`` is not a destination, even when it
+still names Trial Offer Oct. This job does not change Instantly campaign
+settings and does not unpause AGENT SDR.
 ``redo_partner`` contacts are stored and not pushed. The run summary,
 including bounce counts, is written to the log. It is not posted to Slack.
 
@@ -79,6 +83,9 @@ router = APIRouter(prefix="/api/jobs/outbound-enrich", tags=["outbound-jobs"])
 
 _TZ = "America/Denver"
 _TIME_BUDGET_SECONDS = 540  # well inside Vercel's 800s function limit
+_VIA_ABBY_JOB_KEY = "outbound_enrich_via_abby"
+_ZERO_PROGRESS_MIN_COMPANIES = 25
+_ZERO_PROGRESS_ALERT_KEY = "outbound_enrich_zero_progress"
 
 DEFAULT_DAILY_COMPANIES = 120
 DEFAULT_DAILY_CREDITS = 250
@@ -191,6 +198,62 @@ def _notify_slack(post_slack: Optional[Callable[[str], Any]], text: str) -> None
         logger.exception("[outbound-enrich-job] Slack alert failed")
 
 
+def _alert_zero_progress(
+    engine: Any,
+    report: dict[str, Any],
+    now: datetime,
+    post_slack: Optional[Callable[[str], Any]],
+) -> bool:
+    """Error-log a stalled enrich run and post one #sales alert per Denver day.
+
+    A run that tried at least 25 companies and wrote no ``outbound_enriched``
+    row is not a success. The log line is every such run. Slack is once per
+    Denver date so an hourly stall does not page all day.
+    """
+
+    try:
+        tried = int(report.get("companies_tried") or 0)
+        recorded = int(report.get("rows_recorded") or 0)
+    except (TypeError, ValueError):
+        return False
+    if tried < _ZERO_PROGRESS_MIN_COMPANIES or recorded > 0:
+        return False
+    reason = str(report.get("stopped_reason") or "").strip() or "no stop reason recorded"
+    skips = report.get("skip_reasons") or {}
+    message = (
+        "Outbound enrich made no progress: "
+        f"tried {tried} companies and recorded 0 rows. {reason}. "
+        f"Skip reasons: {skips}."
+    )
+    logger.error("[outbound-enrich-job] %s", message)
+    day = _as_denver(now).date().isoformat()
+    try:
+        from sales_support_agent.services.job_lease import claim_scheduled_job, finish_scheduled_job
+
+        lease = claim_scheduled_job(
+            engine,
+            job_key=_ZERO_PROGRESS_ALERT_KEY,
+            run_key=day,
+            lease_minutes=24 * 60,
+        )
+    except Exception:  # noqa: BLE001
+        logger.exception("[outbound-enrich-job] could not claim the daily zero-progress alert")
+        return False
+    if lease is None:
+        return False
+    _notify_slack(post_slack, message)
+    try:
+        finish_scheduled_job(
+            engine,
+            lease,
+            status="succeeded",
+            details={"alerted": True, "companies_tried": tried, "rows_recorded": recorded},
+        )
+    except Exception:  # noqa: BLE001
+        logger.exception("[outbound-enrich-job] could not record the zero-progress alert")
+    return True
+
+
 def _enrich_run_log_count(engine: Any, since_utc: datetime) -> int:
     """Rows in the existing scheduled-job log for an enrich run since ``since_utc``.
 
@@ -205,11 +268,11 @@ def _enrich_run_log_count(engine: Any, since_utc: datetime) -> int:
                 text(
                     """
                     SELECT COUNT(*) FROM scheduled_job_runs
-                    WHERE job_key IN ('outbound_enrich', 'outbound-enrich')
+                    WHERE job_key IN ('outbound_enrich', 'outbound-enrich', :abby_key)
                       AND started_at >= :t
                     """
                 ),
-                {"t": since_utc.isoformat()},
+                {"t": since_utc.isoformat(), "abby_key": _VIA_ABBY_JOB_KEY},
             ).fetchone()
     except Exception:  # noqa: BLE001
         return 0
@@ -231,9 +294,9 @@ def run_enrich_job(
     """One scheduled call. Never raises.
 
     ``post_slack`` is accepted so existing callers keep working. The routine
-    summary is written to the log and is not passed to that callback.
+    summary is written to the log and is not passed to that callback. A
+    zero-progress run is the exception: one #sales alert per Denver day.
     """
-    del post_slack
     import outbound_contacts as _oc
     import outbound_enrich as _oe
     import outbound_instantly_push as _ip
@@ -342,6 +405,9 @@ def run_enrich_job(
         # Counts, bounces, and Instantly skips stay in the log. #sales is for
         # a person who has to act, not for this hourly status line.
         logger.info("[outbound-enrich-job] summary\n%s", summary_text(out))
+    out["zero_progress_alerted"] = _alert_zero_progress(
+        engine, out.get("report") or {}, now, post_slack,
+    )
     logger.info("[outbound-enrich-job] %s", {k: v for k, v in out.items() if k != "report"})
     return out
 
@@ -388,7 +454,7 @@ def run_missed_enrich_check(
     message = (
         "Outbound enrich has not recorded a run today (America/Denver). "
         "outbound_enriched has no new rows since midnight, and scheduled_job_runs "
-        "has no outbound-enrich row. Abby runs enrich once per Denver hour "
+        "has no outbound_enrich or outbound_enrich_via_abby row. Abby runs enrich once per Denver hour "
         "from /api/jobs/abby/run."
     )
     logger.error("[outbound-enrich-job] %s", message)
@@ -480,7 +546,6 @@ def delete_clay_status_posts(request: Request, apply: bool = False) -> dict[str,
 # Abby calls this. The lease table already exists (scheduled_job_runs). Nothing
 # here creates a table or reads a new env var. 6 hours reaches across midnight
 # so a late weekday run still counts as recent early the next morning.
-_VIA_ABBY_JOB_KEY = "outbound_enrich_via_abby"
 _VIA_ABBY_RECENT_HOURS = 6
 _VIA_ABBY_LEASE_MINUTES = 60
 
@@ -635,6 +700,36 @@ def maybe_run_enrich_from_abby(
         )
 
 
+def _abby_run_details(result: dict[str, Any]) -> dict[str, Any]:
+    """Fields stored on the Abby enrich lease so a stall is visible later."""
+
+    report = result.get("report") if isinstance(result.get("report"), dict) else {}
+    skips = report.get("skip_reasons") if isinstance(report.get("skip_reasons"), dict) else {}
+    try:
+        tried = int(report.get("companies_tried") or 0)
+    except (TypeError, ValueError):
+        tried = 0
+    try:
+        recorded = int(report.get("rows_recorded") or 0)
+    except (TypeError, ValueError):
+        recorded = 0
+    try:
+        contacts = int(report.get("contacts_found") or 0)
+    except (TypeError, ValueError):
+        contacts = 0
+    return {
+        "ran": bool(result.get("ran")),
+        "reason": str(result.get("reason") or ""),
+        "pushed": result.get("pushed") or 0,
+        "source": "abby",
+        "companies_tried": tried,
+        "rows_recorded": recorded,
+        "contacts_found": contacts,
+        "stopped_reason": str(report.get("stopped_reason") or ""),
+        "skip_reasons": skips,
+    }
+
+
 def _maybe_run_enrich_from_abby(
     *,
     now: Optional[datetime],
@@ -701,12 +796,7 @@ def _maybe_run_enrich_from_abby(
             engine,
             lease,
             status="succeeded",
-            details={
-                "ran": bool(result.get("ran")),
-                "reason": str(result.get("reason") or ""),
-                "pushed": result.get("pushed") or 0,
-                "source": "abby",
-            },
+            details=_abby_run_details(result),
         )
     except Exception:  # noqa: BLE001
         logger.exception("[enrich-via-abby] could not record enrich window=%s", window)

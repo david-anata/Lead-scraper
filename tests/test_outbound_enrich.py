@@ -267,6 +267,7 @@ def test_push_pending_live_marks_pushed(engine):
 
 
 def test_push_pending_routes_each_recipe_and_holds_redo_partner(engine, monkeypatch):
+    monkeypatch.setenv("OUTBOUND_ROUTE_ALL_TO_AGENT_SDR", "false")
     monkeypatch.delenv("OUTBOUND_INSTANTLY_CAMPAIGN_ID", raising=False)
     recipes = {
         "plan.com": "plan_upgrade",
@@ -368,6 +369,7 @@ def test_baseline_with_a_plan_signal_stays_on_agent_sdr(engine, monkeypatch):
 
 
 def test_mapped_recipe_still_pushes_when_the_default_campaign_is_unset(engine, monkeypatch):
+    monkeypatch.setenv("OUTBOUND_ROUTE_ALL_TO_AGENT_SDR", "false")
     monkeypatch.delenv("OUTBOUND_INSTANTLY_CAMPAIGN_ID", raising=False)
     f = finder({"plus.com": ["a@plus.com"], "base.com": ["a@base.com"]})
     plus = lead("plus.com")
@@ -526,6 +528,7 @@ def test_category_filler_is_held_and_retried_when_a_product_fact_exists(engine, 
         return push.PushOutcome(attempted=len(payload), created=len(payload), dry_run=False)
 
     food = lead("food.com", "Kalm")
+    food["recipe"] = "abby_reengage"
     food["categories"] = "Food & Drink"
     food["niche"] = "food and drink"
     food.pop("site_product", None)

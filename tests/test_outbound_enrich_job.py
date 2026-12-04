@@ -81,7 +81,8 @@ def run(engine, n=10, **kw):
     return out, posts
 
 
-def test_runs_pushes_to_the_v2_recipe_and_posts_slack(engine):
+def test_runs_pushes_to_the_v2_recipe_and_posts_slack(engine, monkeypatch):
+    monkeypatch.setenv("OUTBOUND_ROUTE_ALL_TO_AGENT_SDR", "false")
     seen = {}
 
     def record(payload, cid, dry_run=False, **k):
@@ -102,6 +103,7 @@ def test_runs_pushes_to_the_v2_recipe_and_posts_slack(engine):
 
 
 def test_missing_default_still_pushes_a_mapped_recipe(engine, monkeypatch):
+    monkeypatch.setenv("OUTBOUND_ROUTE_ALL_TO_AGENT_SDR", "false")
     monkeypatch.delenv("OUTBOUND_INSTANTLY_CAMPAIGN_ID")
     seen = []
 
@@ -462,6 +464,7 @@ def _run_loaded(engine, **kw):
 
 
 def test_enrich_job_tries_campaign_recipes_before_newer_baseline(engine, monkeypatch):
+    monkeypatch.setenv("OUTBOUND_ROUTE_ALL_TO_AGENT_SDR", "false")
     monkeypatch.setenv("OUTBOUND_ENRICH_PER_RUN", "5")
     campaigns.ensure_tables(engine)
     for recipe in ("amz_on", "amz_off", "plan_upgrade", "replatform"):
@@ -606,7 +609,7 @@ def test_cut_campaign_stays_behind_baseline(engine):
     assert not any(domain.startswith("baseline") for domain in domains)
 
 
-def test_an_active_baseline_feed_skips_companies_from_before_the_restart(engine):
+def test_an_active_baseline_feed_includes_companies_from_before_the_restart(engine):
     campaigns.ensure_tables(engine)
     with engine.begin() as conn:
         conn.execute(text(
@@ -634,8 +637,7 @@ def test_an_active_baseline_feed_skips_companies_from_before_the_restart(engine)
         since_utc=datetime(2026, 11, 20, 6, 0, 0),
     )
     domains = [lead["domain"] for lead in ordered]
-    assert domains[0] == "newbase.com"
-    assert old[0] not in domains and old[1] not in domains
+    assert domains[:3] == [old[0], old[1], "newbase.com"]
     assert oe.baseline_company_is_new("2026-11-20 00:00:00") is True
     assert oe.baseline_company_is_new("2026-11-19 23:59:59") is False
     assert oe.BASELINE_NEW_LEAD_FROM == "2026-11-20"
@@ -692,3 +694,70 @@ def test_off_unless_explicitly_on(engine, monkeypatch):
     monkeypatch.delenv("OUTBOUND_AUTO_ENRICH")
     out, posts = run(engine)
     assert not out["ran"] and posts == []
+
+
+def test_missed_enrich_counts_the_abby_job_key(engine):
+    from sales_support_agent.services.job_lease import ensure_job_lease_schema
+
+    ensure_job_lease_schema(engine)
+    started = job._start_of_day_utc(WEEKDAY).isoformat()
+    with engine.begin() as conn:
+        conn.execute(text(
+            """
+            INSERT INTO scheduled_job_runs (
+                job_key, run_key, status, owner_token, started_at, lease_expires_at
+            ) VALUES (
+                :job_key, 'abby-hour', 'succeeded', 't', :started, :started
+            )
+            """
+        ), {"job_key": job._VIA_ABBY_JOB_KEY, "started": started})
+    posts = []
+    out = job.run_missed_enrich_check(now=WEEKDAY, engine=engine, post_slack=posts.append)
+    assert out["alerted"] is False
+    assert out["run_logs"] == 1
+    assert out["companies"] == 0
+    assert posts == []
+    assert job._enrich_run_log_count(engine, job._start_of_day_utc(WEEKDAY)) == 1
+
+
+def test_zero_progress_alerts_once_per_denver_day(engine, monkeypatch, caplog):
+    from sales_support_agent.services.job_lease import ensure_job_lease_schema
+
+    ensure_job_lease_schema(engine)
+    monkeypatch.setenv("APOLLO_API_KEY", "a" * 20)
+
+    def find(domain, *, api_key, max_contacts=2, **_kwargs):
+        return oc.FindResult(
+            domain=domain,
+            reason="No decision-maker found at this domain.",
+            credits_used=0,
+        )
+
+    def apollo_find(domain, **_kwargs):
+        return oc.FindResult(
+            domain=domain,
+            reason="search failed: timeout",
+            transient_failure=True,
+            credits_used=0,
+        )
+
+    with caplog.at_level("ERROR"):
+        short, short_posts = run(engine, n=24, find=find, apollo_find=apollo_find)
+        first, first_posts = run(
+            engine, lead_rows=leads(25), find=find, apollo_find=apollo_find,
+        )
+        second, second_posts = run(
+            engine, lead_rows=leads(25), find=find, apollo_find=apollo_find,
+        )
+    assert short["report"]["companies_tried"] == 24
+    assert short["report"]["rows_recorded"] == 0
+    assert short["zero_progress_alerted"] is False
+    assert short_posts == []
+    assert first["report"]["companies_tried"] == 25
+    assert first["report"]["rows_recorded"] == 0
+    assert first["zero_progress_alerted"] is True
+    assert len(first_posts) == 1
+    assert "0 rows" in first_posts[0]
+    assert second["zero_progress_alerted"] is False
+    assert second_posts == []
+    assert caplog.text.count("made no progress") == 2

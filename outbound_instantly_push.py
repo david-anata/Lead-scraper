@@ -31,6 +31,13 @@ CHUNK = 100
 # OUTBOUND_INSTANTLY_CAMPAIGN_ID is not a destination, even when it still
 # names Trial Offer Oct. This process does not unpause the campaign.
 LIVE_CAMPAIGN_ID = "4f118329-c07e-4279-9c08-12059f2a49f4"
+# Instantly's AGENT SDR daily_max_leads. This process does not read or write
+# Instantly campaign settings. Adds to that campaign in one Denver day stay
+# inside this number; the campaign's own daily_limit is left alone.
+AGENT_SDR_DAILY_MAX_LEADS = 400
+# Unset means on. Only false, 0, or off restores outbound_campaigns routing.
+ROUTE_ALL_TO_AGENT_SDR_ENV = "OUTBOUND_ROUTE_ALL_TO_AGENT_SDR"
+_ROUTE_ALL_OFF = frozenset({"false", "0", "off"})
 MISSING_CAMPAIGN_MESSAGE = (
     "OUTBOUND_INSTANTLY_CAMPAIGN_ID is unset. Skipping the Instantly push. "
     "AGENT SDR is not a fallback for an unmapped recipe."
@@ -145,6 +152,48 @@ def sales_org_campaign_id() -> str:
     """Instantly campaign for sales-org leads. Empty until David creates it."""
 
     return (os.getenv(SALES_ORG_CAMPAIGN_ENV) or "").strip()
+
+
+def route_all_to_agent_sdr() -> bool:
+    """True unless ``OUTBOUND_ROUTE_ALL_TO_AGENT_SDR`` is false, 0, or off.
+
+    Unset means on, so production does not need a new env var. Any other
+    value, including ``yes`` and ``no``, stays on.
+    """
+
+    raw = (os.getenv(ROUTE_ALL_TO_AGENT_SDR_ENV) or "").strip().lower()
+    return raw not in _ROUTE_ALL_OFF
+
+
+def agent_sdr_route_excluded(recipe: Any) -> bool:
+    """Recipes that keep their own route when other contacts go to AGENT SDR.
+
+    ``redo_partner`` stays out of the regular push. ``sales_org`` uses its
+    own flag. Revenue-band experiments have no campaign. ``abby_reengage``
+    keeps the re-engagement campaign.
+    """
+
+    name = str(recipe or "").strip()
+    if name in PUSH_EXCLUDED_RECIPES or name in {SALES_ORG_RECIPE, "abby_reengage"}:
+        return True
+    import outbound_campaigns as campaigns
+
+    return campaigns.is_revenue_band_experiment(name)
+
+
+def bound_for_agent_sdr(recipe: Any) -> bool:
+    """True when this contact is going to AGENT SDR.
+
+    Opener and brand-angle holds do not apply: that sequence does not use
+    ``personalization`` or ``brandAngle``. With the kill switch on, every
+    recipe except the exclusions is bound. With the switch off, only
+    ``icp_baseline`` is, because the map already sends it there.
+    """
+
+    name = str(recipe or "").strip()
+    if route_all_to_agent_sdr():
+        return not agent_sdr_route_excluded(name)
+    return name == "icp_baseline"
 
 
 def campaign_for_recipe(recipe: Any, default: str = "",
@@ -418,6 +467,9 @@ def build_lead(contact: dict[str, Any], lead: dict[str, Any], opener: str) -> di
     """One Instantly lead. Field names match the sequence variables:
     {{firstName}}, {{companyName}}, {{personalization}}, {{category}}, {{brandAngle}}."""
     category = friendly_category(lead.get("categories") or "") or str(lead.get("niche") or "").strip().lower()
+    if not category:
+        # Variant B reads "{{category}}". A blank value renders as "the  space".
+        category = "ecommerce"
     angle = str(contact.get("brand_angle") or lead.get("brand_angle") or "").strip()
     return {
         "email": str(contact.get("email") or "").strip().lower(),

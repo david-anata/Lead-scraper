@@ -263,14 +263,21 @@ def test_missing_apollo_key_disables_fallback(caplog):
         apollo_match=_verified_match,
         calls=calls,
     )
+    db = engine()
     with caplog.at_level("INFO"):
-        report = _run(engine(), post, apollo_key="", domains=("brand.com",))
+        report = _run(db, post, apollo_key="", domains=("brand.com",))
     assert report.contacts_found == 0
     assert report.apollo_domains == 0
     assert not any(url == apollo.APOLLO_SEARCH_URL for url, _body in calls)
     assert "APOLLO_API_KEY" in caplog.text
     assert "disabled" in caplog.text.lower()
     assert report.skip_reasons["apollo_disabled"] == 1
+    with db.connect() as conn:
+        status = conn.execute(text(
+            "SELECT status, reason FROM outbound_enriched WHERE domain = 'brand.com'"
+        )).one()
+    assert status[0] == "none"
+    assert "Apollo unavailable" not in (status[1] or "")
 
 
 def test_missing_key_still_stops_the_run_when_prospeo_is_out_of_credits():
@@ -571,3 +578,140 @@ def test_apollo_credits_survive_when_the_column_is_not_migrated(monkeypatch):
     with db.connect() as conn:
         reason = conn.execute(text("SELECT reason FROM outbound_enriched WHERE domain = 'brand.com'")).scalar()
     assert "apollo_credits=3" in reason
+
+
+def _fallback(prospeo, *, apollo_find, apollo_stopped=False, apollo_key="a" * 20, stop_reason=""):
+    return apollo.decide_fallback(
+        prospeo,
+        apollo_key=apollo_key,
+        apollo_find=apollo_find,
+        apollo_credit_budget=5,
+        apollo_spent=0,
+        prospeo_exhausted=False,
+        apollo_stopped=apollo_stopped,
+        max_contacts=2,
+        apollo_stop_reason=stop_reason,
+    )
+
+
+def test_stopped_apollo_records_finished_misses_and_keeps_retryable_prospeo_open():
+    called = []
+
+    def refuse(*_args, **_kwargs):
+        called.append("called")
+        raise AssertionError("Apollo should not be called once the run is stopped")
+
+    miss = oc.FindResult(domain="a.com", reason="No decision-maker found at this domain.")
+    recorded = _fallback(
+        miss, apollo_find=refuse, apollo_stopped=True, stop_reason="Out of Apollo credits.",
+    )
+    assert called == []
+    assert recorded.leave_open is False
+    assert recorded.stop_run is False
+    assert recorded.result.reason == "Prospeo found nobody; Apollo unavailable: Out of Apollo credits."
+
+    unverified = oc.FindResult(
+        domain="b.com",
+        reason="Candidates found but none had a verified email.",
+    )
+    also = _fallback(
+        unverified, apollo_find=refuse, apollo_stopped=True,
+        stop_reason="Apollo API key was rejected.",
+    )
+    assert also.leave_open is False
+    assert "Apollo API key was rejected." in also.result.reason
+
+    limited = oc.FindResult(domain="c.com", reason="Rate limit reached.", rate_limited=True)
+    held = _fallback(limited, apollo_find=refuse, apollo_stopped=True, stop_reason="Out of Apollo credits.")
+    assert held.leave_open is True
+    assert held.stop_run is False
+
+    credits = oc.FindResult(
+        domain="d.com", reason="Out of contact-finder credits.", credits_exhausted=True,
+    )
+    stopped = _fallback(credits, apollo_find=refuse, apollo_stopped=True, stop_reason="Out of Apollo credits.")
+    assert stopped.leave_open is True
+    assert stopped.stop_run is True
+
+
+def test_apollo_credit_or_auth_failure_records_a_finished_prospeo_miss():
+    def exhausted(domain, **_kwargs):
+        return oc.FindResult(domain=domain, reason="Out of Apollo credits.", credits_exhausted=True)
+
+    miss = oc.FindResult(domain="a.com", reason="No decision-maker found at this domain.")
+    decision = _fallback(miss, apollo_find=exhausted)
+    assert decision.apollo_called is True
+    assert decision.leave_open is False
+    assert decision.apollo_stopped is True
+    assert decision.result.reason == "Prospeo found nobody; Apollo unavailable: Out of Apollo credits."
+
+    def rejected(domain, **_kwargs):
+        return oc.FindResult(domain=domain, reason="Apollo API key was rejected.", auth_failed=True)
+
+    auth = _fallback(miss, apollo_find=rejected)
+    assert auth.leave_open is False
+    assert "Apollo API key was rejected." in auth.result.reason
+
+    def transient(domain, **_kwargs):
+        return oc.FindResult(domain=domain, reason="search failed: timeout", transient_failure=True)
+
+    still_open = _fallback(miss, apollo_find=transient)
+    assert still_open.leave_open is True
+    assert still_open.apollo_stopped is False
+
+
+def test_seventy_five_prospeo_misses_are_recorded_and_a_later_domain_is_found(caplog):
+    misses = [f"miss{index}.com" for index in range(75)]
+    domains = [*misses, "fresh.com"]
+    apollo_calls = []
+
+    def find(domain, *, api_key, max_contacts=2, **_kwargs):
+        if domain == "fresh.com":
+            return oc.FindResult(domain=domain, credits_used=1, contacts=[
+                oc.Contact(
+                    domain=domain, first_name="Ada", last_name="Lee",
+                    email="ada@fresh.com", title="Founder",
+                ),
+            ])
+        return oc.FindResult(
+            domain=domain, credits_used=1, reason="No decision-maker found at this domain.",
+        )
+
+    def apollo_find(domain, **_kwargs):
+        apollo_calls.append(domain)
+        return oc.FindResult(domain=domain, reason="Out of Apollo credits.", credits_exhausted=True)
+
+    db = engine()
+    with caplog.at_level("WARNING"):
+        report = oe.run_enrichment(
+            db,
+            [lead(domain) for domain in domains],
+            api_key="k" * 20,
+            max_companies=80,
+            credit_budget=500,
+            find=find,
+            apollo_find=apollo_find,
+            apollo_api_key="a" * 20,
+            apollo_credit_budget=50,
+            write=lambda item, _contact=None: (f"{item['brand']} sells toothpaste tabs.", "ai"),
+            write_angle=lambda item, _contact=None: ("", "none"),
+        )
+    with db.connect() as conn:
+        rows = {
+            domain: (status, reason)
+            for domain, status, reason in conn.execute(text(
+                "SELECT domain, status, reason FROM outbound_enriched"
+            ))
+        }
+    assert len(misses) == 75
+    assert all(rows[domain][0] == "none" for domain in misses)
+    assert rows[misses[0]][1] == "Prospeo found nobody; Apollo unavailable: Out of Apollo credits."
+    assert rows["fresh.com"][0] == "found"
+    assert report.contacts_found == 1
+    assert report.skip_reasons["apollo_stopped"] == 75
+    assert report.skip_reasons["prospeo_no_person"] == 75
+    assert apollo_calls == [misses[0]]
+    assert caplog.text.count("Apollo fallback stopped for this run") == 1
+    assert "Out of Apollo credits." in caplog.text
+    assert "fresh.com" in oe.enriched_domains(db)
+    assert misses[0] in oe.enriched_domains(db)
