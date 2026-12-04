@@ -128,6 +128,32 @@ def test_push_sends_chunks_when_enabled(monkeypatch):
     assert out.created == 250 and not out.dry_run
 
 
+def test_push_leads_names_created_and_workspace_skips(monkeypatch):
+    monkeypatch.setenv("OUTBOUND_PUSH_ENABLED", "true")
+
+    class Response:
+        status_code = 200
+
+        def json(self):
+            return {
+                "created_leads": [{"id": "1", "email": "New@Brand.com"}],
+                "skipped_count": 1,
+                "skipped_leads": [{"email": "old@brand.com"}],
+            }
+
+    out = push.push_leads(
+        [{"email": "new@brand.com"}, {"email": "old@brand.com"}],
+        "camp",
+        dry_run=False,
+        key="k" * 20,
+        post=lambda *args, **kwargs: Response(),
+    )
+    assert out.created == 1 and out.skipped == 1
+    assert out.created_emails == ["new@brand.com"]
+    assert out.skipped_emails == ["old@brand.com"]
+    assert out.errors == []
+
+
 def test_push_error_hides_key(monkeypatch):
     monkeypatch.setenv("OUTBOUND_PUSH_ENABLED", "true")
     secret = "inst_secret_key_12345"

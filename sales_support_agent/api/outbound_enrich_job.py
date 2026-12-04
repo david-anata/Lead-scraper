@@ -84,6 +84,9 @@ router = APIRouter(prefix="/api/jobs/outbound-enrich", tags=["outbound-jobs"])
 _TZ = "America/Denver"
 _TIME_BUDGET_SECONDS = 540  # well inside Vercel's 800s function limit
 _VIA_ABBY_JOB_KEY = "outbound_enrich_via_abby"
+# Separate from the enrich window so a finished enrich hour can still push,
+# and so two overlapping push-only ticks cannot both select the same rows.
+_PUSH_ONLY_JOB_KEY = "outbound_enrich_push_only"
 _ZERO_PROGRESS_MIN_COMPANIES = 25
 _ZERO_PROGRESS_ALERT_KEY = "outbound_enrich_zero_progress"
 
@@ -351,7 +354,29 @@ def run_enrich_job(
             "[outbound-enrich-job] OUTBOUND_INSTANTLY_CAMPAIGN_ID names Trial Offer Oct and is ignored."
         )
     if company_room <= 0 or credit_room <= 0:
+        # The cap stops new Prospeo searches only. Held and already-verified
+        # contacts do not cost credits, so this hour still releases and pushes.
+        # The push lease is claimed before those rows are selected.
         out["reason"] = "daily cap reached"
+        out["push_only"] = True
+        window = enrich_via_abby_window(_as_denver(now), recent_success=False)
+        window = window or _as_denver(now).strftime("push-%Y-%m-%dT%H")
+        summary = _locked_push_verified(
+            engine, window, dry_run=not push_on, push=push,
+        )
+        if summary is None:
+            out["reason"] = "push only lease held"
+            logger.info(
+                "[outbound-enrich-job] daily cap reached; push-only skipped, lease held"
+            )
+            return out
+        out["pushed"] = int(summary.get("pushed") or 0)
+        out["released"] = int(summary.get("released") or 0)
+        out["push_note"] = str(summary.get("note") or "")
+        logger.info(
+            "[outbound-enrich-job] daily cap reached; push-only released=%s pushed=%s",
+            out["released"], out["pushed"],
+        )
         return out
 
     try:
@@ -653,6 +678,10 @@ def _enrich_via_abby_result(result: dict[str, Any], window: str) -> dict[str, An
         pushed = int(result.get("pushed") or 0)
     except (TypeError, ValueError):
         pushed = 0
+    try:
+        released = int(result.get("released") or 0)
+    except (TypeError, ValueError):
+        released = 0
     payload = {
         "ran": bool(result.get("ran")),
         "reason": str(result.get("reason") or ""),
@@ -660,19 +689,21 @@ def _enrich_via_abby_result(result: dict[str, Any], window: str) -> dict[str, An
         "leads_attempted": leads_attempted,
         "enriched": enriched,
         "pushed": pushed,
+        "released": released,
         "contacts_prospeo": int(report.get("contacts_prospeo") or 0),
         "contacts_apollo": int(report.get("contacts_apollo") or 0),
         "apollo_credits_used": int(report.get("apollo_credits_used") or 0),
         "skip_reasons": report.get("skip_reasons") or {},
     }
     logger.info(
-        "[enrich-via-abby] result window=%s ran=%s leads_attempted=%s enriched=%s pushed=%s reason=%s",
+        "[enrich-via-abby] result window=%s ran=%s leads_attempted=%s enriched=%s pushed=%s reason=%s released=%s",
         payload["window"],
         payload["ran"],
         payload["leads_attempted"],
         payload["enriched"],
         payload["pushed"],
         payload["reason"],
+        payload["released"],
     )
     return payload
 
@@ -721,6 +752,8 @@ def _abby_run_details(result: dict[str, Any]) -> dict[str, Any]:
         "ran": bool(result.get("ran")),
         "reason": str(result.get("reason") or ""),
         "pushed": result.get("pushed") or 0,
+        "released": int(result.get("released") or 0),
+        "push_only": bool(result.get("push_only")),
         "source": "abby",
         "companies_tried": tried,
         "rows_recorded": recorded,
@@ -785,10 +818,9 @@ def _maybe_run_enrich_from_abby(
             window,
         )
     if lease is None:
-        return _enrich_via_abby_result(
-            {"ran": False, "reason": "already ran this window", "pushed": 0},
-            window,
-        )
+        # Enrichment already ran this hour. A later tick may still release
+        # held contacts and push verified ones. That pass does not search.
+        return _push_only_for_claimed_window(engine, window)
 
     result = _invoke_enrich(run_job, local, engine, window)
     try:
@@ -801,6 +833,156 @@ def _maybe_run_enrich_from_abby(
     except Exception:  # noqa: BLE001
         logger.exception("[enrich-via-abby] could not record enrich window=%s", window)
     return _enrich_via_abby_result(result, window)
+
+
+def _people_table_ready(engine: Any) -> bool:
+    try:
+        from sales_support_agent.services.outbound_ddl import relation_exists
+
+        return bool(relation_exists(engine, "outbound_enriched_contacts"))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _record_push_only_details(engine: Any, window: str, *, pushed: int, released: int) -> None:
+    """Add this tick's push-only counts onto the hour's existing run row."""
+
+    import json
+
+    from sqlalchemy import text
+
+    try:
+        with engine.begin() as conn:
+            row = conn.execute(
+                text(
+                    """
+                    SELECT details_json FROM scheduled_job_runs
+                    WHERE job_key = :job_key AND run_key = :run_key
+                    """
+                ),
+                {"job_key": _VIA_ABBY_JOB_KEY, "run_key": window},
+            ).fetchone()
+            if row is None:
+                return
+            try:
+                details = json.loads(row[0] or "{}")
+            except (TypeError, ValueError):
+                details = {}
+            if not isinstance(details, dict):
+                details = {}
+            details["pushed"] = int(details.get("pushed") or 0) + int(pushed)
+            details["released"] = int(details.get("released") or 0) + int(released)
+            details["push_only"] = True
+            conn.execute(
+                text(
+                    """
+                    UPDATE scheduled_job_runs
+                       SET details_json = :details
+                     WHERE job_key = :job_key AND run_key = :run_key
+                    """
+                ),
+                {
+                    "details": json.dumps(details, sort_keys=True, default=str),
+                    "job_key": _VIA_ABBY_JOB_KEY,
+                    "run_key": window,
+                },
+            )
+    except Exception:  # noqa: BLE001
+        logger.exception("[enrich-via-abby] could not record push-only window=%s", window)
+
+
+def _locked_push_verified(
+    engine: Any,
+    window: str,
+    *,
+    dry_run: bool,
+    push: Optional[Callable[..., Any]] = None,
+) -> Optional[dict[str, Any]]:
+    """Select, push, and mark contacts while this process holds the push lease.
+
+    Returns None when another invocation already holds that lease. A missing
+    lease table does not block the pass: there is no other claimant to race.
+    The lease stays held through the Instantly write and ``_mark_pushed``.
+    """
+
+    import outbound_enrich as _oe
+    from sales_support_agent.services.job_lease import claim_scheduled_job, finish_scheduled_job
+
+    try:
+        lease = claim_scheduled_job(
+            engine,
+            job_key=_PUSH_ONLY_JOB_KEY,
+            run_key=window,
+            lease_minutes=_VIA_ABBY_LEASE_MINUTES,
+            recover_succeeded=True,
+        )
+    except Exception:  # noqa: BLE001
+        logger.exception("[enrich-via-abby] could not claim push-only lease window=%s", window)
+        lease = None
+        blocked = False
+    else:
+        blocked = lease is None
+    if blocked:
+        logger.info("[enrich-via-abby] push-only skipped; lease held window=%s", window)
+        return None
+    status = "succeeded"
+    try:
+        return _oe.push_verified_contacts(engine, dry_run=dry_run, push=push)
+    except Exception:  # noqa: BLE001
+        status = "failed"
+        logger.exception("[enrich-via-abby] push-only pass failed window=%s", window)
+        return {}
+    finally:
+        if lease is not None:
+            try:
+                finish_scheduled_job(
+                    engine,
+                    lease,
+                    status=status,
+                    details={"push_only": True, "window": window},
+                )
+            except Exception:  # noqa: BLE001
+                logger.exception("[enrich-via-abby] could not release push-only lease window=%s", window)
+
+
+def _push_only_for_claimed_window(engine: Any, window: str) -> dict[str, Any]:
+    """Release and push verified contacts after this hour's enrich already ran."""
+
+    import outbound_instantly_push as _ip
+
+    if not _people_table_ready(engine):
+        return _enrich_via_abby_result(
+            {"ran": False, "reason": "already ran this window", "pushed": 0, "released": 0},
+            window,
+        )
+    summary = _locked_push_verified(engine, window, dry_run=not _ip.push_enabled())
+    if summary is None:
+        return _enrich_via_abby_result(
+            {"ran": False, "reason": "push only lease held", "pushed": 0, "released": 0},
+            window,
+        )
+    pushed = int(summary.get("pushed") or 0)
+    released = int(summary.get("released") or 0)
+    if not pushed and not released:
+        return _enrich_via_abby_result(
+            {"ran": False, "reason": "already ran this window", "pushed": 0, "released": 0},
+            window,
+        )
+    _record_push_only_details(engine, window, pushed=pushed, released=released)
+    logger.info(
+        "[enrich-via-abby] push-only window=%s released=%s pushed=%s",
+        window, released, pushed,
+    )
+    return _enrich_via_abby_result(
+        {
+            "ran": False,
+            "reason": "push only",
+            "pushed": pushed,
+            "released": released,
+            "push_only": True,
+        },
+        window,
+    )
 
 
 def _invoke_enrich(run_job, local: datetime, engine: Any, window: str) -> dict[str, Any]:

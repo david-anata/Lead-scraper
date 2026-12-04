@@ -178,6 +178,33 @@ def test_rewrite_openers_updates_unpushed_only(engine):
     assert oe.unpushed(engine)[0]["opener"] == "New line for Acme."
 
 
+def test_push_pending_counts_only_leads_instantly_added(engine):
+    oe.ensure_tables(engine)
+    for email, domain in (("new@brand.com", "brand.com"), ("old@brand.com", "old.com")):
+        oe._record_person(
+            engine,
+            oc.Contact(domain=domain, first_name="Ada", last_name="Lee", email=email, title="Founder"),
+            "Ada note.", "test",
+            {"brand": domain.split(".")[0].title(), "categories": "Apparel", "recipe": "amz_off", "tier": "B"},
+        )
+
+    def push_fn(payload, campaign_id, dry_run=False, **_kwargs):
+        assert {item["email"] for item in payload} == {"new@brand.com", "old@brand.com"}
+        return push.PushOutcome(
+            attempted=2, created=1, skipped=1, dry_run=False,
+            created_emails=["new@brand.com"], skipped_emails=["old@brand.com"],
+        )
+
+    out = oe.push_pending(engine, "", dry_run=False, push=push_fn)
+    assert out["pushed"] == 1
+    from sqlalchemy import text
+    with engine.connect() as conn:
+        rows = dict(conn.execute(text(
+            "SELECT email, pushed_at IS NOT NULL FROM outbound_enriched_contacts"
+        )).fetchall())
+    assert rows == {"new@brand.com": True, "old@brand.com": True}
+
+
 def test_push_pending_dry_run_marks_nothing(engine):
     f = finder({"a.com": ["x@a.com"]})
     oe.run_enrichment(engine, [lead("a.com", "Acme")], api_key="k", find=f, write=opener)
