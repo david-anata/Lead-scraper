@@ -422,6 +422,84 @@ def test_already_ran_window_still_pushes_verified_contacts(engine, enrich_on, mo
     assert details["push_only"] is True
 
 
+def test_overlapping_push_only_passes_do_not_double_push(enrich_on, monkeypatch, caplog):
+    """A second Abby tick waits outside the pass while the first still holds the lease."""
+    import threading
+
+    from sqlalchemy.pool import StaticPool
+
+    import outbound_enrich as oe
+    import outbound_instantly_push as push
+
+    shared = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    ensure_job_lease_schema(shared)
+    noon = datetime(2026, 10, 22, 12, 10, tzinfo=DENVER)
+    window = job.enrich_via_abby_window(noon, recent_success=False)
+    _insert(
+        shared,
+        run_key=window,
+        status="succeeded",
+        started_at=noon,
+        lease_expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+    )
+    oe.ensure_tables(shared)
+    with shared.begin() as conn:
+        conn.execute(text(
+            """
+            INSERT INTO outbound_enriched_contacts (
+                email, domain, first_name, last_name, title, opener, brand,
+                category, recipe, tier, skip_reason
+            ) VALUES
+            ('ada@one.com', 'one.com', 'Ada', 'Lee', 'Founder', 'Held.',
+             'One', 'Apparel', 'amz_off', 'B', 'held:opener: no shopper-visible opener'),
+            ('ada@two.com', 'two.com', 'Ada', 'Lee', 'Founder', 'Held.',
+             'Two', 'Apparel', 'icp_baseline', 'B', 'held:opener: no shopper-visible opener')
+            """
+        ))
+    monkeypatch.setenv("OUTBOUND_PUSH_ENABLED", "true")
+    entered = threading.Event()
+    release = threading.Event()
+    calls = []
+
+    def slow_push(payload, campaign_id, dry_run=False, **_kwargs):
+        calls.append(tuple(item["email"] for item in payload))
+        entered.set()
+        assert release.wait(timeout=5)
+        return push.PushOutcome(attempted=len(payload), created=len(payload), dry_run=False)
+
+    monkeypatch.setattr(push, "push_leads", slow_push)
+    first: dict = {}
+
+    def run_first():
+        first.update(job.maybe_run_enrich_from_abby(now=noon, engine=shared) or {})
+
+    worker = threading.Thread(target=run_first)
+    with caplog.at_level("INFO"):
+        worker.start()
+        assert entered.wait(timeout=5)
+        second = job.maybe_run_enrich_from_abby(now=noon, engine=shared)
+        release.set()
+        worker.join(timeout=5)
+    assert not worker.is_alive()
+    assert len(calls) == 1
+    assert set(calls[0]) == {"ada@one.com", "ada@two.com"}
+    assert first["reason"] == "push only"
+    assert first["pushed"] == 2
+    assert second["reason"] == "push only lease held"
+    assert second["pushed"] == 0
+    assert second["released"] == 0
+    assert "push-only skipped; lease held" in caplog.text
+    with shared.connect() as conn:
+        marked = conn.execute(text(
+            "SELECT COUNT(*) FROM outbound_enriched_contacts WHERE pushed_at IS NOT NULL"
+        )).scalar()
+    assert marked == 2
+
+
 def test_abby_route_keeps_abby_result_when_enrich_returns(monkeypatch):
     monkeypatch.setenv("CRON_SECRET", "cron-secret-value")
 

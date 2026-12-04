@@ -496,6 +496,9 @@ class PushOutcome:
     dry_run: bool = True
     reason: str = ""
     errors: list[str] = field(default_factory=list)
+    # Emails the Instantly response named. Empty when the body only has counts.
+    created_emails: list[str] = field(default_factory=list)
+    skipped_emails: list[str] = field(default_factory=list)
 
     @property
     def summary(self) -> str:
@@ -553,12 +556,44 @@ def push_leads(
                 out.errors.append(f"Instantly returned {resp.status_code}")
                 continue
             data = resp.json() or {}
-            out.created += len(data.get("created_leads", []) or [])
+            if not isinstance(data, dict):
+                data = {}
+            created_rows = data.get("created_leads") or []
+            out.created += len(created_rows) if isinstance(created_rows, list) else 0
             out.skipped += int(data.get("skipped_count", 0) or 0)
+            out.created_emails.extend(_lead_emails(created_rows))
+            for key_name in (
+                "skipped_leads", "skipped", "duplicated_leads", "duplicates",
+                "already_in_workspace",
+            ):
+                out.skipped_emails.extend(_lead_emails(data.get(key_name)))
         except Exception as exc:  # noqa: BLE001
             msg = str(exc).replace(key, "<instantly-key>") if key else str(exc)
             out.errors.append(f"push failed: {msg}")
     return out
+
+
+def _lead_emails(value: Any) -> list[str]:
+    """Email addresses named in one Instantly add-leads list, lowercased."""
+
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list):
+        return []
+    found: list[str] = []
+    for item in value:
+        raw = ""
+        if isinstance(item, str):
+            raw = item
+        elif isinstance(item, dict):
+            candidate = item.get("email") or item.get("lead") or ""
+            if isinstance(candidate, dict):
+                candidate = candidate.get("email") or ""
+            raw = str(candidate or "")
+        email = raw.strip().lower()
+        if "@" in email and email not in found:
+            found.append(email)
+    return found
 
 
 INSTANTLY_LIST_LEADS_URL = "https://api.instantly.ai/api/v2/leads/list"

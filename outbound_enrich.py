@@ -1435,8 +1435,9 @@ def push_pending(engine, campaign_id: str, *, dry_run: bool = True, limit: int =
         stayed_dry = stayed_dry and outcome.dry_run
         group_pushed = 0
         if not outcome.dry_run and not outcome.errors and payload:
-            _mark_pushed(engine, emails, target)
-            group_pushed = len(emails)
+            group_pushed, mark_emails = _added_tally(outcome, emails)
+            if mark_emails:
+                _mark_pushed(engine, mark_emails, target)
             pushed += group_pushed
         created += outcome.created
         skipped += outcome.skipped
@@ -1478,6 +1479,41 @@ def push_pending(engine, campaign_id: str, *, dry_run: bool = True, limit: int =
         "queued": queued, "dry_run": stayed_dry, "errors": errors, "note": note,
         "preview": preview, "campaigns": campaigns,
     }
+
+
+def _added_tally(outcome: _push.PushOutcome, emails: list[str]) -> tuple[int, list[str]]:
+    """How many leads Instantly added, and which rows to mark pushed.
+
+    ``skip_if_in_workspace`` reports contacts that were already in Instantly.
+    Those are not new pushes. When the response names the addresses, only the
+    created ones are counted. Named workspace skips are still marked pushed so
+    the queue does not send them again. A response that only has counts counts
+    ``created`` and marks the whole batch, because every address in that batch
+    is now in the workspace and the body does not say which is which.
+    """
+
+    submitted: list[str] = []
+    seen: set[str] = set()
+    for raw in emails:
+        email = str(raw or "").strip().lower()
+        if email and email not in seen:
+            seen.add(email)
+            submitted.append(email)
+    if int(outcome.skipped or 0) <= 0 and not outcome.skipped_emails:
+        return len(submitted), submitted
+    created = [email for email in outcome.created_emails if email in seen]
+    skipped = [email for email in outcome.skipped_emails if email in seen]
+    if outcome.created_emails or outcome.skipped_emails:
+        created_set = set(created)
+        skipped_set = set(skipped)
+        unnamed_skips = max(0, int(outcome.skipped or 0) - len(skipped_set))
+        if unnamed_skips and created_set and unnamed_skips == len(submitted) - len(created_set):
+            skipped_set.update(email for email in submitted if email not in created_set)
+        mark = [email for email in submitted if email in created_set or email in skipped_set]
+        return len(created_set), mark
+    if int(outcome.skipped or 0) > 0:
+        return max(0, int(outcome.created or 0)), submitted
+    return len(submitted), submitted
 
 
 def push_verified_contacts(
