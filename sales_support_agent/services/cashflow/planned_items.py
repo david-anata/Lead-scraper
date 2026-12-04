@@ -132,7 +132,17 @@ def _validate(payload: dict[str, Any]) -> dict[str, Any]:
         "note": str(payload.get("note") or "").strip(),
         "status": status,
         "recurring_key": str(payload.get("recurring_key") or "").strip(),
+        "pay_url": _pay_url(payload.get("pay_url")),
     }
+
+
+def _pay_url(value: Any) -> str:
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if len(text) > 500 or not text.startswith(("https://", "http://")):
+        raise PlannedItemError(422, "pay_url must be an http(s) link.")
+    return text
 
 
 def _stored_status(requested: str, existing: Optional[dict[str, Any]]) -> str:
@@ -173,6 +183,7 @@ def _public_row(row: dict[str, Any]) -> dict[str, Any]:
         "certainty": str(row.get("certainty") or ""),
         "origin": str(row.get("origin") or ""),
         "note": str(row.get("finbot_note") or ""),
+        "pay_url": str(row.get("pay_url") or ""),
         "status": api_status,
         "stored_status": status,
         "recurring_key": str(row.get("recurring_rule") or ""),
@@ -329,6 +340,7 @@ def upsert_planned_item(source_id: str, payload: dict[str, Any]) -> dict[str, An
             "certainty": clean["certainty"],
             "origin": clean["origin"],
             "finbot_note": clean["note"],
+            "pay_url": clean["pay_url"],
             "recurring_rule": clean["recurring_key"],
             "recurring_template_id": template_id,
             "now": now,
@@ -358,6 +370,7 @@ def upsert_planned_item(source_id: str, payload: dict[str, Any]) -> dict[str, An
                 certainty=clean["certainty"],
                 origin=clean["origin"],
                 finbot_note=clean["note"],
+                pay_url=clean["pay_url"],
                 recurring_rule=clean["recurring_key"],
                 created_at=now,
                 updated_at=now,
@@ -390,6 +403,7 @@ def upsert_planned_item(source_id: str, payload: dict[str, Any]) -> dict[str, An
                         certainty = :certainty,
                         origin = :origin,
                         finbot_note = :finbot_note,
+                        pay_url = :pay_url,
                         recurring_rule = :recurring_rule,
                         recurring_template_id = :recurring_template_id,
                         updated_at = :now

@@ -241,6 +241,93 @@ def test_account_backfill_maps_checking_6297_to_macu(books) -> None:
     assert key == "MACU"
 
 
+def test_finbot_key_is_accepted_only_on_planned_items(books, monkeypatch) -> None:
+    monkeypatch.setenv("FINBOT_INTERNAL_API_KEY", "finbot-only-key")
+    from sales_support_agent.api.website_ops_jobs_router import router as website_ops_router
+
+    app = FastAPI()
+    app.state.settings = type("Settings", (), {"internal_api_key": KEY})()
+    app.include_router(router)
+    app.include_router(website_ops_router)
+    client = TestClient(app)
+    planned = client.put(
+        "/api/internal/finance/planned-items/finbot:key-check",
+        json=_item(payee="Key check"),
+        headers={"X-Internal-Api-Key": "finbot-only-key"},
+    )
+    assert planned.status_code == 200
+    other = client.get(
+        "/api/jobs/website-ops/run",
+        headers={"X-Internal-Api-Key": "finbot-only-key"},
+    )
+    assert other.status_code == 401
+
+
+def test_finbot_key_is_disabled_when_unset(books, monkeypatch) -> None:
+    monkeypatch.delenv("FINBOT_INTERNAL_API_KEY", raising=False)
+    denied = _client().put(
+        "/api/internal/finance/planned-items/finbot:unset-key",
+        json=_item(payee="Unset key"),
+        headers={"X-Internal-Api-Key": "finbot-only-key"},
+    )
+    assert denied.status_code == 401
+    allowed = _client().put(
+        "/api/internal/finance/planned-items/finbot:sales-key",
+        json=_item(payee="Sales key"),
+        headers={"X-Internal-Api-Key": KEY},
+    )
+    assert allowed.status_code == 200
+
+
+def test_register_action_changes_a_planned_row_and_refuses_a_bank_row(books) -> None:
+    from sales_support_agent.services.cashflow.register_actions import (
+        RegisterActionError,
+        apply_register_action,
+    )
+
+    saved = _client().put(
+        "/api/internal/finance/planned-items/finbot:editable",
+        json=_item(payee="Editable bill", amount_cents=-2500),
+        headers={"X-Internal-Api-Key": KEY},
+    ).json()
+    previous = apply_register_action(saved["id"], action="paid")
+    assert previous["status"] == "planned"
+    with books.connect() as connection:
+        status = connection.execute(
+            text("SELECT status FROM cash_events WHERE id = :id"),
+            {"id": saved["id"]},
+        ).scalar_one()
+    assert status == "paid"
+    apply_register_action(
+        saved["id"],
+        action="undo",
+        amount_cents=int(previous["amount_cents"]),
+        due_date=previous["due_date"],
+        note=previous["note"],
+        status=previous["status"],
+    )
+    now = datetime.now(timezone.utc)
+    with books.begin() as connection:
+        insert_cash_event(
+            connection,
+            id="bank-locked",
+            source="plaid",
+            source_id="bank-locked",
+            record_kind="transaction",
+            event_type="outflow",
+            category="software",
+            name="AWS",
+            amount_cents=2900,
+            due_date="2026-12-02",
+            status="posted",
+            confidence="confirmed",
+            created_at=now,
+            updated_at=now,
+        )
+    with pytest.raises(RegisterActionError):
+        apply_register_action("bank-locked", action="paid")
+
+
 def test_posted_match_links_same_account_direction_and_close_amount() -> None:
     planned = {
         "certainty": "certain",

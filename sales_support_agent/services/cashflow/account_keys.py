@@ -19,24 +19,24 @@ logger = logging.getLogger(__name__)
 ACCOUNT_KEYS = ("MACU", "CITI", "WISE", "CHASE", "CASH", "TAX")
 
 ACCOUNT_LABELS = {
-    "MACU": "MACU checking 6297",
-    "CITI": "Citi 6352",
+    "MACU": "MACU ••6297",
+    "CITI": "Citi ••6352",
     "WISE": "Wise",
-    "CHASE": "Chase Ink 7348",
-    "CASH": "Cash / Venmo",
-    "TAX": "MACU Tax 6297",
+    "CHASE": "Chase ••7348",
+    "CASH": "Cash",
+    "TAX": "Tax ••6297",
 }
 
 MANUAL_ACCOUNT_KEYS = frozenset({"WISE", "CHASE", "CASH"})
 
 FILTER_OPTIONS = (
     ("all", "All accounts"),
-    ("MACU", "MACU checking 6297"),
-    ("CITI", "Citi 6352"),
+    ("MACU", "MACU ••6297"),
+    ("CITI", "Citi ••6352"),
     ("WISE", "Wise"),
-    ("CHASE", "Chase Ink 7348 (manual)"),
-    ("CASH", "Cash / Venmo (manual)"),
-    ("TAX", "MACU Tax 6297"),
+    ("CHASE", "Chase ••7348"),
+    ("CASH", "Cash"),
+    ("TAX", "Tax ••6297"),
 )
 
 

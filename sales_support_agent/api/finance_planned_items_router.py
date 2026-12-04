@@ -38,6 +38,7 @@ class PlannedItemBody(BaseModel):
     note: str = ""
     status: str = "planned"
     recurring_key: Optional[str] = None
+    pay_url: str = ""
 
 
 class PlannedItemBatchRow(PlannedItemBody):
@@ -53,14 +54,27 @@ class PlannedItemBatchBody(BaseModel):
     items: list[PlannedItemBatchRow]
 
 
+def _constant_match(supplied: str, expected: str) -> bool:
+    """True only when both sides are present and equal. Comparison is constant time."""
+    if not supplied or not expected:
+        return False
+    return secrets.compare_digest(supplied, expected)
+
+
 def _require_internal_key(request: Request, provided: Optional[str]) -> None:
-    """Reject anything except the configured internal API key."""
-    expected = str(getattr(request.app.state.settings, "internal_api_key", "") or "").strip()
-    if not expected:
-        expected = os.getenv("SALES_AGENT_INTERNAL_API_KEY", "").strip()
+    """Accept the sales internal key, or the Fin Bot key on these routes only.
+
+    ``FINBOT_INTERNAL_API_KEY`` is optional. When it is unset, only
+    ``SALES_AGENT_INTERNAL_API_KEY`` works, which is the previous behavior.
+    """
     supplied = str(provided or "").strip()
-    if not expected or not supplied or not secrets.compare_digest(supplied, expected):
-        raise HTTPException(status_code=401, detail="Invalid internal API key.")
+    sales_key = str(getattr(request.app.state.settings, "internal_api_key", "") or "").strip()
+    if not sales_key:
+        sales_key = os.getenv("SALES_AGENT_INTERNAL_API_KEY", "").strip()
+    finbot_key = os.getenv("FINBOT_INTERNAL_API_KEY", "").strip()
+    if _constant_match(supplied, sales_key) or _constant_match(supplied, finbot_key):
+        return
+    raise HTTPException(status_code=401, detail="Invalid internal API key.")
 
 
 def _raise_planned(exc: PlannedItemError) -> None:

@@ -1035,7 +1035,8 @@ def _ensure_cash_register_columns(db_engine: Any) -> None:
                         ADD COLUMN IF NOT EXISTS counterparty_account_key VARCHAR(16),
                         ADD COLUMN IF NOT EXISTS certainty VARCHAR(16) NOT NULL DEFAULT '',
                         ADD COLUMN IF NOT EXISTS origin VARCHAR(16) NOT NULL DEFAULT '',
-                        ADD COLUMN IF NOT EXISTS finbot_note TEXT NOT NULL DEFAULT ''
+                        ADD COLUMN IF NOT EXISTS finbot_note TEXT NOT NULL DEFAULT '',
+                        ADD COLUMN IF NOT EXISTS pay_url TEXT NOT NULL DEFAULT ''
                 """))
                 connection.execute(text(
                     "CREATE INDEX IF NOT EXISTS ix_cash_events_account_key ON cash_events(account_key)"
@@ -1048,6 +1049,7 @@ def _ensure_cash_register_columns(db_engine: Any) -> None:
                 "certainty": "ALTER TABLE cash_events ADD COLUMN certainty VARCHAR(16) NOT NULL DEFAULT ''",
                 "origin": "ALTER TABLE cash_events ADD COLUMN origin VARCHAR(16) NOT NULL DEFAULT ''",
                 "finbot_note": "ALTER TABLE cash_events ADD COLUMN finbot_note TEXT NOT NULL DEFAULT ''",
+                "pay_url": "ALTER TABLE cash_events ADD COLUMN pay_url TEXT NOT NULL DEFAULT ''",
             }
             with db_engine.begin() as connection:
                 for column, statement in statements.items():
@@ -1256,6 +1258,7 @@ def _apply_sqlite_compat_migrations(engine: Any) -> None:
             "certainty":             "ALTER TABLE cash_events ADD COLUMN certainty VARCHAR(16) NOT NULL DEFAULT ''",
             "origin":                "ALTER TABLE cash_events ADD COLUMN origin VARCHAR(16) NOT NULL DEFAULT ''",
             "finbot_note":           "ALTER TABLE cash_events ADD COLUMN finbot_note TEXT NOT NULL DEFAULT ''",
+            "pay_url":               "ALTER TABLE cash_events ADD COLUMN pay_url TEXT NOT NULL DEFAULT ''",
             "effective_date":        "ALTER TABLE cash_events ADD COLUMN effective_date DATETIME",
             "expected_date":         "ALTER TABLE cash_events ADD COLUMN expected_date DATETIME",
             "recurring_template_id": "ALTER TABLE cash_events ADD COLUMN recurring_template_id TEXT",
@@ -2519,7 +2522,7 @@ def insert_cash_event(conn, *, id, source, source_id, event_type, category,
                        source_updated_at=None, match_status="",
                        match_candidates_json=None,
                        account_key=None, counterparty_account_key=None,
-                       certainty="", origin="", finbot_note="",
+                       certainty="", origin="", finbot_note="", pay_url="",
                        created_at, updated_at):
     """Single canonical INSERT for cash_events. Use this everywhere instead of inline SQL."""
     due_str = due_date.isoformat() if hasattr(due_date, "isoformat") else (str(due_date)[:10] if due_date else None)
@@ -2533,7 +2536,7 @@ def insert_cash_event(conn, *, id, source, source_id, event_type, category,
             account_balance_cents, bank_transaction_type, bank_reference,
             match_status, match_candidates_json,
             notes, recurring_rule, clickup_task_id, friendly_name,
-            account_key, counterparty_account_key, certainty, origin, finbot_note,
+            account_key, counterparty_account_key, certainty, origin, finbot_note, pay_url,
             created_at, updated_at
         ) VALUES (
             :id, :source, :source_id, :record_kind, :event_type, :category,
@@ -2544,7 +2547,7 @@ def insert_cash_event(conn, *, id, source, source_id, event_type, category,
             :account_balance_cents, :bank_transaction_type, :bank_reference,
             :match_status, :match_candidates_json,
             :notes, :recurring_rule, :clickup_task_id, :friendly_name,
-            :account_key, :counterparty_account_key, :certainty, :origin, :finbot_note,
+            :account_key, :counterparty_account_key, :certainty, :origin, :finbot_note, :pay_url,
             :created_at, :updated_at
         )
     """), {
@@ -2566,6 +2569,7 @@ def insert_cash_event(conn, *, id, source, source_id, event_type, category,
         "friendly_name": friendly_name,
         "account_key": account_key, "counterparty_account_key": counterparty_account_key,
         "certainty": certainty or "", "origin": origin or "", "finbot_note": finbot_note or "",
+        "pay_url": pay_url or "",
         "created_at": created_at, "updated_at": updated_at,
     })
 

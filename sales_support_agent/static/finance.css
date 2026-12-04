@@ -2803,7 +2803,9 @@ input:focus, select:focus, textarea:focus {
 /* Cash register — the Today list of every dollar in and out. */
 .cash-register {
   display: grid;
-  gap: 18px;
+  gap: 14px;
+  max-width: 1040px;
+  margin-inline: auto;
 }
 
 .cash-register-asof {
@@ -2949,11 +2951,79 @@ input:focus, select:focus, textarea:focus {
   text-align: right;
 }
 
+.cash-register-table th {
+  padding: 8px 10px;
+}
+
 .cash-register-table td {
-  padding: 14px 16px;
+  padding: 8px 10px;
   border-bottom: 1px solid var(--anata-line);
   vertical-align: top;
-  line-height: 1.45;
+  line-height: 1.35;
+  font-size: 14px;
+}
+
+.cash-register-actions {
+  margin-top: 6px;
+}
+
+.cash-register-actions summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--anata-sky-deep);
+}
+
+.cash-register-actions div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: end;
+  margin-top: 8px;
+}
+
+.cash-register-actions form,
+.cash-register-actions a,
+.cash-register-action-muted {
+  font-size: 12px;
+}
+
+.cash-register-actions button,
+.cash-register-toast button {
+  border: 0;
+  background: transparent;
+  color: var(--anata-sky-deep);
+  font: 700 12px/1.2 "Montserrat", sans-serif;
+  cursor: pointer;
+  padding: 0;
+}
+
+.cash-register-actions input {
+  min-height: 36px;
+  border: 1px solid var(--anata-line);
+  border-radius: 8px;
+  padding: 4px 8px;
+}
+
+.cash-register-toast {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 80;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 12px 16px;
+  border-radius: 14px;
+  background: var(--anata-ink);
+  color: #fff;
+  box-shadow: 0 12px 28px rgba(43, 54, 68, .2);
+}
+
+@media (min-width: 701px) {
+  .cash-register-actions { display: none; }
+  .cash-register-row:hover .cash-register-actions,
+  .cash-register-row:focus-within .cash-register-actions { display: block; }
 }
 
 .cash-register-money {

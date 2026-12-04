@@ -19,6 +19,13 @@ from sales_support_agent.services.cashflow.account_keys import (
     normalize_account_key,
 )
 from sales_support_agent.services.cashflow.business_time import FINANCE_TIMEZONE, operator_today
+from sales_support_agent.services.cashflow.register_match import (
+    LATE_GRACE_DAYS,
+    display_category,
+    infer_account_key,
+    matching_posted_row,
+    plaid_account_index,
+)
 from sales_support_agent.services.cashflow.transfers import is_internal_transfer
 
 logger = logging.getLogger(__name__)
@@ -163,7 +170,14 @@ def _prepare(row: Mapping[str, Any]) -> Optional[dict[str, Any]]:
     account_key = normalize_account_key(row.get("account_key")) or ""
     counterparty = normalize_account_key(row.get("counterparty_account_key")) or ""
     name = str(row.get("name") or row.get("vendor_or_customer") or "").strip() or "Transaction"
-    category = _category_label(row.get("category"))
+    description = str(row.get("description") or "")
+    event_label = "inflow" if event_type == "inflow" else "outflow"
+    category = display_category(
+        name=name,
+        description=description,
+        event_type=event_label,
+        stored=str(row.get("category") or ""),
+    )
     transfer = bool(counterparty) or is_internal_transfer({
         "category": row.get("category"),
         "name": name,
@@ -186,7 +200,10 @@ def _prepare(row: Mapping[str, Any]) -> Optional[dict[str, Any]]:
         "slice": slice_name,
         "status": status,
         "name": name,
-        "note": str(row.get("finbot_note") or "").strip(),
+        "description": description,
+        "source": str(row.get("source") or ""),
+        "note": str(row.get("finbot_note") or row.get("notes") or "").strip() if not str(row.get("notes") or "").startswith("{") else str(row.get("finbot_note") or "").strip(),
+        "pay_url": str(row.get("pay_url") or ""),
         "account_key": account_key,
         "counterparty": counterparty,
         "account_label": account_label(account_key or None, counterparty=counterparty or None),
@@ -212,8 +229,10 @@ def _display_state(item: Mapping[str, Any], today: date) -> str:
         return "pending" if item["status"] == "pending" else "posted"
     if item["is_maybe"]:
         return "maybe"
-    if item["date"] < today:
+    if item["date"] < today - timedelta(days=LATE_GRACE_DAYS):
         return "late"
+    if item["date"] < today:
+        return "planned"
     if item["date"] == today:
         return "pending"
     return "planned"
@@ -233,6 +252,7 @@ def build_cash_register(
     load_error: bool = False,
     loading: bool = False,
     generated_at: Optional[datetime] = None,
+    plaid_accounts: Optional[Sequence[Mapping[str, Any]]] = None,
 ) -> dict[str, Any]:
     """Union posted and planned rows into the Today register."""
     today = as_of or operator_today()
@@ -241,12 +261,8 @@ def build_cash_register(
     window_start = today - timedelta(days=HORIZON_DAYS)
     window_end = today + timedelta(days=HORIZON_DAYS)
     week_start, week_end = week_bounds(today)
-    show_projection = (
-        balance_available
-        and not balance_stale
-        and not load_error
-        and opening_cents is not None
-    )
+    show_projection = (not load_error) and opening_cents is not None
+    account_index = plaid_account_index(plaid_accounts or [])
 
     prepared: list[dict[str, Any]] = []
     for row in rows:
@@ -255,12 +271,25 @@ def build_cash_register(
             continue
         if item["date"] < window_start or item["date"] > window_end:
             continue
+        item["account_key"] = infer_account_key(row, plaid_accounts=account_index) or item["account_key"]
+        item["account_label"] = account_label(item["account_key"] or None, counterparty=item["counterparty"] or None)
+        item["manual"] = item["account_key"] in MANUAL_ACCOUNT_KEYS
+        if not item["pay_url"]:
+            notes = row.get("notes")
+            if isinstance(notes, dict):
+                item["pay_url"] = str(notes.get("pay_url") or "")
         prepared.append(item)
 
-    posted_ids = {item["id"] for item in prepared if item["slice"] == "posted" and item["id"]}
+    posted_rows = [item for item in prepared if item["slice"] == "posted"]
+    posted_ids = {item["id"] for item in posted_rows if item["id"]}
     visible: list[dict[str, Any]] = []
     for item in prepared:
-        if item["slice"] == "planned" and item["matched_to_id"] and item["matched_to_id"] in posted_ids:
+        if item["slice"] != "planned":
+            visible.append(item)
+            continue
+        if item["matched_to_id"] and item["matched_to_id"] in posted_ids:
+            continue
+        if matching_posted_row(item, posted_rows) is not None:
             continue
         visible.append(item)
 
@@ -315,13 +344,26 @@ def build_cash_register(
                 due_today_out += -int(item["signed_cents"])
     shortfall = max(0, due_today_out - int(opening_cents or 0)) if show_projection and due_today_count else 0
 
-    day_bank_balance: dict[date, int] = {}
-    for item in sorted(visible, key=lambda row: (row["date"], row["id"]), reverse=True):
-        if item["slice"] != "posted" or item["account_key"] != "MACU":
-            continue
-        if item["account_balance_cents"] is None:
-            continue
-        day_bank_balance.setdefault(item["date"], int(item["account_balance_cents"]))
+    posted_balance: dict[str, int] = {}
+    if show_projection:
+        posted_macu = [
+            item for item in visible
+            if item["slice"] == "posted" and item["account_key"] == "MACU" and item["date"] <= today
+        ]
+        posted_macu.sort(key=lambda item: (
+            item["date"],
+            0 if item["signed_cents"] < 0 else 1,
+            str(item["name"]).lower(),
+            item["id"],
+        ))
+        running_posted = int(opening_cents or 0)
+        for item in reversed(posted_macu):
+            if item["account_balance_cents"] is not None:
+                posted_balance[item["id"]] = int(item["account_balance_cents"])
+                running_posted = int(item["account_balance_cents"])
+            else:
+                posted_balance[item["id"]] = running_posted
+            running_posted -= int(item["signed_cents"])
 
     def _sort_key(item: Mapping[str, Any]) -> tuple:
         return (
@@ -340,29 +382,26 @@ def build_cash_register(
         key=_sort_key,
     )
     balance_for_macu = account_filter in {"all", "MACU"} and show_projection
-    seen_posted_days: set[date] = set()
 
     def _item_payload(item: Mapping[str, Any]) -> dict[str, Any]:
         balance_cents = None
-        if item["slice"] == "planned" and balance_for_macu and item["account_key"] == "MACU":
-            balance_cents = projected.get(item["id"])
-        elif (
-            item["slice"] == "posted"
-            and balance_for_macu
-            and item["account_key"] == "MACU"
-            and item["date"] not in seen_posted_days
-        ):
-            seen_posted_days.add(item["date"])
-            balance_cents = day_bank_balance.get(item["date"])
-        elif item["slice"] == "posted" and item["account_key"] == "MACU":
-            seen_posted_days.add(item["date"])
+        if balance_for_macu and item["account_key"] == "MACU":
+            if item["slice"] == "planned":
+                balance_cents = projected.get(item["id"])
+            else:
+                balance_cents = posted_balance.get(item["id"])
         state = _display_state(item, today)
+        late_reason = ""
+        if state == "late":
+            late_reason = f"No matching bank charge since {_short_date(item['date'])}"
+        editable = item["slice"] == "planned" and item["source"] in {"finbot", "manual"}
         return {
             "kind": "item",
             "id": item["id"],
             "date": item["date"].isoformat(),
             "slice": item["slice"],
             "display_state": state,
+            "late_reason": late_reason,
             "also_late": item["slice"] == "planned" and item["date"] < today and state == "maybe",
             "name": item["name"],
             "note": item["note"],
@@ -374,6 +413,9 @@ def build_cash_register(
             "balance_cents": balance_cents,
             "is_transfer": bool(item["is_transfer"]),
             "is_maybe": bool(item["is_maybe"]),
+            "editable": editable,
+            "pay_url": item.get("pay_url") or "",
+            "source": item["source"],
         }
 
     assembled: list[dict[str, Any]] = []
@@ -495,6 +537,21 @@ def load_cash_register(
             except Exception:
                 connection.rollback()
                 fetched = connection.execute(text(legacy_sql), params).fetchall()
+            plaid_accounts: list[dict[str, Any]] = []
+            try:
+                account_rows = connection.execute(
+                    text(
+                        """
+                        SELECT external_account_id, name, official_name, mask, cash_role, subtype
+                        FROM plaid_accounts
+                        WHERE active = TRUE
+                        """
+                    )
+                ).fetchall()
+                plaid_accounts = [dict(row._mapping) for row in account_rows]
+            except Exception:
+                connection.rollback()
+                plaid_accounts = []
             sync_error = False
             try:
                 problem = connection.execute(
@@ -538,6 +595,7 @@ def load_cash_register(
             balance_stale=stale,
             balance_as_of=resolved_as_of,
             sync_error=sync_error and available,
+            plaid_accounts=plaid_accounts,
         )
     except Exception:
         logger.error("Could not load the cash register")
@@ -581,6 +639,7 @@ def render_cash_register_page(register: Mapping[str, Any], *, flash: str = "") -
     show = str(register.get("show") or "all")
     loading = bool(register.get("loading"))
     unavailable = bool(register.get("negative_day_unavailable"))
+    balance_stale = bool(register.get("balance_stale"))
     notices: list[str] = []
     if register.get("load_error"):
         notices.append(
@@ -605,7 +664,7 @@ def render_cash_register_page(register: Mapping[str, Any], *, flash: str = "") -
         )
 
     quality = ""
-    if unavailable and not loading:
+    if (unavailable or balance_stale) and not loading:
         quality = '<p class="cash-register-quality">Balance may be out of date</p>'
 
     if unavailable:
@@ -774,9 +833,29 @@ def render_cash_register_page(register: Mapping[str, Any], *, flash: str = "") -
       </form>
       {empty_html}
       {table}
+      {_undo_toast(register)}
     </div>
     """
     return _page_shell("Finances", "today", body, flash=flash)
+
+
+def _undo_toast(register: Mapping[str, Any]) -> str:
+    token = str(register.get("undo_token") or "").strip()
+    if not token:
+        return ""
+    csrf = html.escape(str(register.get("csrf_token") or ""), quote=True)
+    account = html.escape(str(register.get("account") or "all"), quote=True)
+    show = html.escape(str(register.get("show") or "all"), quote=True)
+    return f"""
+      <form class="cash-register-toast" method="post" action="/admin/finances/register-undo">
+        <span>Change saved.</span>
+        <input type="hidden" name="_csrf_token" value="{csrf}">
+        <input type="hidden" name="undo" value="{html.escape(token, quote=True)}">
+        <input type="hidden" name="account" value="{account}">
+        <input type="hidden" name="show" value="{show}">
+        <button type="submit">Undo</button>
+      </form>
+    """
 
 
 def _loading_rows() -> str:
@@ -815,17 +894,64 @@ def _render_rows(register: Mapping[str, Any]) -> str:
                 "</div></td></tr>"
             )
             continue
-        parts.append(_render_item(row))
+        parts.append(_render_item(row, register))
     return "".join(parts)
 
 
-def _render_item(row: Mapping[str, Any]) -> str:
+def _action_bar(row: Mapping[str, Any], register: Mapping[str, Any]) -> str:
+    if not row.get("editable"):
+        return ""
+    csrf = html.escape(str(register.get("csrf_token") or ""), quote=True)
+    account = html.escape(str(register.get("account") or "all"), quote=True)
+    show = html.escape(str(register.get("show") or "all"), quote=True)
+    event_id = html.escape(str(row.get("id") or ""), quote=True)
+    action = f"/admin/finances/register/{event_id}"
+    hidden = (
+        f'<input type="hidden" name="_csrf_token" value="{csrf}">'
+        f'<input type="hidden" name="account" value="{account}">'
+        f'<input type="hidden" name="show" value="{show}">'
+    )
+    pay_url = str(row.get("pay_url") or "")
+    pay_link = (
+        f'<a href="{html.escape(pay_url, quote=True)}" rel="noopener noreferrer">Pay early</a>'
+        if pay_url else '<span class="cash-register-action-muted">Pay early needs a saved link</span>'
+    )
+    amount = f"{int(row.get('signed_cents') or 0) / 100:.2f}"
+    when = html.escape(str(row.get("date") or ""), quote=True)
+    note = html.escape(str(row.get("note") or ""), quote=True)
+    return f"""
+      <details class="cash-register-actions">
+        <summary>Actions</summary>
+        <div>
+          {pay_link}
+          <form method="post" action="{action}">{hidden}<input type="hidden" name="action" value="paid"><button type="submit">Mark paid</button></form>
+          <form method="post" action="{action}">{hidden}<input type="hidden" name="action" value="skipped"><button type="submit">Skip</button></form>
+          <form method="post" action="{action}">{hidden}<input type="hidden" name="action" value="edit">
+            <label>Amount <input name="amount" inputmode="decimal" value="{html.escape(amount, quote=True)}"></label>
+            <label>Date <input type="date" name="due_date" value="{when}"></label>
+            <button type="submit">Save amount and date</button>
+          </form>
+          <form method="post" action="{action}">{hidden}<input type="hidden" name="action" value="note">
+            <label>Note <input name="note" value="{note}" maxlength="500"></label>
+            <button type="submit">Add note</button>
+          </form>
+        </div>
+      </details>
+    """
+
+
+def _render_item(row: Mapping[str, Any], register: Mapping[str, Any] | None = None) -> str:
+    if register is None:
+        register = {}
     day = date.fromisoformat(str(row.get("date")))
     state = str(row.get("display_state") or "planned")
     state_bits = [state]
     if row.get("also_late"):
         state_bits.append("late")
+    late_reason = str(row.get("late_reason") or "")
     status_html = " ".join(
+        f'<span class="status-pill {_status_class(bit)}" title="{html.escape(late_reason, quote=True)}">{html.escape(bit)}</span>'
+        if bit == "late" and late_reason else
         f'<span class="status-pill {_status_class(bit)}">{html.escape(bit)}</span>'
         for bit in state_bits
     )
@@ -855,7 +981,7 @@ def _render_item(row: Mapping[str, Any]) -> str:
         f'<td data-label="Date"><span class="cash-register-value">{date_html}</span></td>'
         f'<td data-label="Payee / source"><span class="cash-register-value">'
         f'<span class="cash-register-payee">{html.escape(str(row.get("name") or ""))}</span>'
-        f'{note_html}{transfer_html}</span></td>'
+        f'{note_html}{transfer_html}{_action_bar(row, register)}</span></td>'
         f'<td data-label="Account"><span class="cash-register-value cash-register-account">'
         f'{html.escape(str(row.get("account_label") or "Other connected"))} {manual_html}</span></td>'
         f'<td data-label="Category"><span class="cash-register-value">{html.escape(str(row.get("category") or ""))}</span></td>'

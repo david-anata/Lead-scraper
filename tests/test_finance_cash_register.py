@@ -179,7 +179,7 @@ def test_internal_transfer_is_labeled_and_excluded_from_in_and_out() -> None:
     assert register["week_out_cents"] == 0
     page = render_cash_register_page(register)
     assert "Transfer (not counted)" in page
-    assert "MACU checking 6297 → Citi 6352" in page
+    assert "MACU ••6297 → Citi ••6352" in page
 
 
 def test_sunday_utc_timestamp_stays_in_the_denver_week() -> None:
@@ -211,8 +211,7 @@ def test_empty_filtered_and_stale_copy() -> None:
         _row(id="bill", name="Bill", due_date="2026-12-06", amount_cents=500_000),
     ], balance_stale=True, balance_as_of="2026-11-01"))
     assert "Balance may be out of date" in stale
-    assert "Unavailable" in stale
-    assert "First day the projected checking balance goes negative" not in stale
+    assert "First day the projected checking balance goes negative" in stale
 
     broken = render_cash_register_page(_register(
         [], balance_available=True, sync_error=True, opening_cents=2_500,
@@ -265,6 +264,55 @@ def test_forecast_workbook_maps_a_certain_macu_draft_and_skips_info_rows() -> No
         "G": "No",
         "K": "MACU checking *6297",
     }) is None
+
+
+def test_a_posted_twin_hides_the_planned_row_and_late_waits_out_a_grace_period() -> None:
+    register = _register([
+        _row(id="aws-plan", name="AWS", due_date="2026-12-02", amount_cents=2900, source="finbot"),
+        _row(
+            id="aws-bank", name="Amazon web services", source="plaid", record_kind="transaction",
+            status="posted", due_date="2026-12-02", amount_cents=2900, account_key="MACU",
+        ),
+        _row(id="yesterday", name="Brand new bill", due_date="2026-12-03", amount_cents=5000, source="finbot"),
+        _row(id="old", name="Unmatched vendor", due_date="2026-11-20", amount_cents=4400, source="recurring"),
+    ])
+    names = [row["name"] for row in _items(register)]
+    assert "AWS" not in names
+    assert "Amazon web services" in names
+    yesterday = next(row for row in _items(register) if row["name"] == "Brand new bill")
+    assert yesterday["display_state"] == "planned"
+    old = next(row for row in _items(register) if row["name"] == "Unmatched vendor")
+    assert old["display_state"] == "late"
+    assert old["late_reason"] == "No matching bank charge since Nov 20"
+    page = render_cash_register_page(register)
+    assert "No matching bank charge since Nov 20" in page
+
+
+def test_outflow_venmo_is_not_called_income_and_masks_map_accounts() -> None:
+    register = _register([
+        _row(
+            id="venmo", name="Venmo payment to Alex", event_type="outflow",
+            category="revenue", due_date="2026-12-03", amount_cents=4000,
+            source="plaid", record_kind="transaction", status="posted",
+            account_key="",
+        ),
+        _row(
+            id="macu", name="Grocery", source="plaid", record_kind="transaction",
+            status="posted", due_date="2026-12-03", amount_cents=1200,
+            description="POS 6297",
+        ),
+    ], plaid_accounts=[{
+        "external_account_id": "acct-6297",
+        "name": "Checking",
+        "mask": "6297",
+        "cash_role": "spendable",
+        "subtype": "checking",
+    }])
+    by_name = {row["name"]: row for row in _items(register)}
+    assert by_name["Venmo payment to Alex"]["category"] == "Transfer"
+    assert by_name["Venmo payment to Alex"]["account_key"] == "CASH"
+    assert by_name["Grocery"]["account_label"] == "MACU ••6297"
+    assert by_name["Grocery"]["balance_cents"] is not None
 
 
 def test_income_is_green_and_outflow_is_red_with_signs() -> None:

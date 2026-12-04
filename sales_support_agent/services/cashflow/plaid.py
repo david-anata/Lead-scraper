@@ -621,7 +621,7 @@ def _upsert_transaction(connection: Any, transaction: Mapping[str, Any], *, now:
     pfc_primary = str(pfc.get("primary") or "") if isinstance(pfc, Mapping) else ""
     pfc_detailed = str(pfc.get("detailed") or "") if isinstance(pfc, Mapping) else ""
     category = "manual_check" if transaction_code.lower() == "check" else categorize(
-        description, pfc_primary.replace("_", " ")
+        description, pfc_primary.replace("_", " "), event_type
     )
     metadata_note = json.dumps({
         "source": "plaid",

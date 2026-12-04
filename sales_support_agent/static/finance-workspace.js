@@ -348,5 +348,9 @@
       }
       document.dispatchEvent(new CustomEvent("finance:workspace-ready", {detail: result}));
     })
-    .catch(error => announce(`Draft protection unavailable: ${error.message}`, "error"));
+    .catch(error => {
+      if (document.querySelector("[data-finance-workspace-confirm]")) {
+        announce(`Draft protection unavailable: ${error.message}`, "error");
+      }
+    });
 })();

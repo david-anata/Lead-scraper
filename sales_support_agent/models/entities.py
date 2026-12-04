@@ -520,6 +520,7 @@ class CashEvent(Base):
     # recurring | manual | inferred | qbo | plaid. Blank when unknown.
     origin: Mapped[str] = mapped_column(String(16), default="", server_default="")
     finbot_note: Mapped[str] = mapped_column(Text, default="", server_default="")
+    pay_url: Mapped[str] = mapped_column(Text, default="", server_default="")
 
     # Notes
     notes: Mapped[str] = mapped_column(Text, default="")

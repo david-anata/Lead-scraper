@@ -622,10 +622,13 @@ Protected POST routes accept `X-Internal-Api-Key` when `SALES_AGENT_INTERNAL_API
 ### Finance planned items
 
 Fin Bot keeps upcoming money on the Today page by writing `cash_events` rows
-with `source=finbot`. The header is `X-Internal-Api-Key`. Its value is the
-`SALES_AGENT_INTERNAL_API_KEY` environment variable on the sales-support-agent
-service (Vercel project `anata-agent-staging`). Preview and production each
-have their own value. Do not send a browser session cookie.
+with `source=finbot`. The header is `X-Internal-Api-Key`. The sales key is
+`SALES_AGENT_INTERNAL_API_KEY` on the sales-support-agent service (Vercel
+project `anata-agent-staging`). These planned-item routes also read
+`FINBOT_INTERNAL_API_KEY` from the environment and accept it in the same
+header. That second key works only on these routes. When it is unset, it is
+ignored and the sales key behaves as before. Do not send a browser session
+cookie, and do not copy either value into chat or a pull request.
 
 - `PUT /api/internal/finance/planned-items/{source_id}` creates or updates one
   planned item. Repeat calls with the same `source_id` update the row.

@@ -142,7 +142,7 @@ RULES: list[CategoryRule] = [
 ]
 
 
-def categorize(description: str, bank_category: str = "") -> str:
+def categorize(description: str, bank_category: str = "", event_type: str = "") -> str:
     """Return the internal category for a transaction description.
 
     Our pattern rules take priority over the bank's own category because the
@@ -162,10 +162,17 @@ def categorize(description: str, bank_category: str = "") -> str:
     text = (description or "").strip()
     for rule in RULES:
         if rule.pattern.search(text):
-            return rule.category
-
-    # Fall back to a normalised bank category when no rule matches
-    return _normalise_bank_category(bank_category)
+            category = rule.category
+            break
+    else:
+        category = _normalise_bank_category(bank_category)
+    # A payment out is not income. Venmo and PayPal hit the revenue rule
+    # because many of those deposits are customer payments.
+    if str(event_type or "").lower() == "outflow" and category == "revenue":
+        if re.search(r"venmo|paypal", text, re.IGNORECASE):
+            return "transfer"
+        return "other"
+    return category
 
 
 # Map of bank category strings → our internal categories
