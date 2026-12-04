@@ -150,8 +150,17 @@ def init_database(session_factory: sessionmaker[Session]) -> None:
         Base.metadata.create_all(bind=engine)
     elif os.getenv("VERCEL"):
         # Vercel's runtime credential is intentionally a data-access role, not
-        # the schema owner. The persistent database is migrated separately;
-        # attempting even no-op DDL here makes every serverless request crash.
+        # the schema owner. The persistent database is migrated separately.
+        # The cash register only needs a few nullable columns. Try them, and
+        # keep serving if this role is not allowed to change the schema.
+        try:
+            _ensure_cash_register_columns(engine)
+            from sales_support_agent.services.cashflow.account_keys import (
+                backfill_plaid_account_keys,
+            )
+            backfill_plaid_account_keys(engine)
+        except Exception:
+            logger.error("Cash register columns were not added on this database")
         logger.info("Skipping Postgres schema migrations in Vercel runtime")
         return
     _apply_postgres_compat_migrations(engine)

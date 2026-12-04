@@ -462,26 +462,39 @@ def load_cash_register(
 
         window_start = today - timedelta(days=HORIZON_DAYS)
         window_end = today + timedelta(days=HORIZON_DAYS + 1)
+        params = {
+            "window_start": window_start.isoformat(),
+            "window_end": window_end.isoformat(),
+        }
+        where = """
+            WHERE COALESCE(due_date, effective_date) >= :window_start
+              AND COALESCE(due_date, effective_date) < :window_end
+        """
+        full_sql = f"""
+            SELECT id, source, source_id, record_kind, event_type, category,
+                   name, description, vendor_or_customer, amount_cents,
+                   due_date, effective_date, status, confidence, notes,
+                   account_balance_cents, matched_to_id, match_status,
+                   source_status, archived_at, account_key,
+                   counterparty_account_key, certainty, origin, finbot_note
+            FROM cash_events
+            {where}
+        """
+        legacy_sql = f"""
+            SELECT id, source, source_id, record_kind, event_type, category,
+                   name, description, vendor_or_customer, amount_cents,
+                   due_date, effective_date, status, confidence, notes,
+                   account_balance_cents, matched_to_id, match_status,
+                   source_status, archived_at
+            FROM cash_events
+            {where}
+        """
         with get_engine().connect() as connection:
-            fetched = connection.execute(
-                text(
-                    """
-                    SELECT id, source, source_id, record_kind, event_type, category,
-                           name, description, vendor_or_customer, amount_cents,
-                           due_date, effective_date, status, confidence, notes,
-                           account_balance_cents, matched_to_id, match_status,
-                           source_status, archived_at, account_key,
-                           counterparty_account_key, certainty, origin, finbot_note
-                    FROM cash_events
-                    WHERE COALESCE(due_date, effective_date) >= :window_start
-                      AND COALESCE(due_date, effective_date) < :window_end
-                    """
-                ),
-                {
-                    "window_start": window_start.isoformat(),
-                    "window_end": window_end.isoformat(),
-                },
-            ).fetchall()
+            try:
+                fetched = connection.execute(text(full_sql), params).fetchall()
+            except Exception:
+                connection.rollback()
+                fetched = connection.execute(text(legacy_sql), params).fetchall()
             sync_error = False
             try:
                 problem = connection.execute(
