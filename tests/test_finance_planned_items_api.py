@@ -1,0 +1,259 @@
+"""The internal planned-item feed Fin Bot uses to keep the register current."""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, text
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from sales_support_agent.api.finance_planned_items_router import router
+from sales_support_agent.models import database
+from sales_support_agent.models.database import init_database, insert_cash_event
+from sales_support_agent.services.cashflow.account_keys import (
+    account_key_for_plaid_account,
+    backfill_plaid_account_keys,
+)
+from sales_support_agent.services.cashflow.planned_items import pick_posted_match
+
+KEY = "test-internal-key"
+
+
+@pytest.fixture()
+def books(monkeypatch):
+    engine = create_engine(
+        "sqlite:///:memory:",
+        future=True,
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    init_database(sessionmaker(bind=engine, future=True))
+    monkeypatch.setattr(database, "engine", engine)
+    return engine
+
+
+def _client():
+    app = FastAPI()
+    app.state.settings = type("Settings", (), {"internal_api_key": KEY})()
+    app.include_router(router)
+    return TestClient(app)
+
+
+def _item(**overrides):
+    body = {
+        "date": "2026-12-07",
+        "payee": "Fora Financial weekly draft",
+        "account_key": "MACU",
+        "category": "Debt & loans",
+        "amount_cents": -123360,
+        "certainty": "certain",
+        "origin": "manual",
+        "note": "Hardship reduced.",
+        "status": "planned",
+    }
+    body.update(overrides)
+    return body
+
+
+def test_missing_or_wrong_key_is_rejected(books) -> None:
+    client = _client()
+    assert client.put("/api/internal/finance/planned-items/finbot:fora:2026-12-07", json=_item()).status_code == 401
+    denied = client.put(
+        "/api/internal/finance/planned-items/finbot:fora:2026-12-07",
+        json=_item(),
+        headers={"X-Internal-Api-Key": "nope"},
+    )
+    assert denied.status_code == 401
+
+
+def test_upsert_is_idempotent_and_stores_signed_cents(books) -> None:
+    client = _client()
+    headers = {"X-Internal-Api-Key": KEY}
+    first = client.put(
+        "/api/internal/finance/planned-items/finbot:fora:2026-12-07",
+        json=_item(),
+        headers=headers,
+    )
+    second = client.put(
+        "/api/internal/finance/planned-items/finbot:fora:2026-12-07",
+        json=_item(note="Still reduced."),
+        headers=headers,
+    )
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert first.json()["result"] == "created"
+    assert second.json()["result"] == "updated"
+    assert second.json()["amount_cents"] == -123360
+    assert second.json()["id"] == first.json()["id"]
+    with books.connect() as connection:
+        count = connection.execute(text(
+            "SELECT COUNT(*) FROM cash_events WHERE source = 'finbot' AND source_id = :source_id"
+        ), {"source_id": "finbot:fora:2026-12-07"}).scalar_one()
+    assert count == 1
+
+
+def test_done_and_skipped_map_to_paid_and_cancelled(books) -> None:
+    client = _client()
+    headers = {"X-Internal-Api-Key": KEY}
+    done = client.put(
+        "/api/internal/finance/planned-items/finbot:paid:2026-12-08",
+        json=_item(status="done", payee="Paid bill"),
+        headers=headers,
+    )
+    skipped = client.put(
+        "/api/internal/finance/planned-items/finbot:skip:2026-12-09",
+        json=_item(status="skipped", payee="Skipped bill", date="2026-12-09"),
+        headers=headers,
+    )
+    assert done.status_code == 200
+    assert done.json()["stored_status"] == "paid"
+    assert skipped.json()["stored_status"] == "cancelled"
+    with books.connect() as connection:
+        audits = connection.execute(text(
+            "SELECT COUNT(*) FROM finance_action_audit WHERE action_type = 'finbot_skip'"
+        )).scalar_one()
+    assert audits == 1
+    listed = client.get(
+        "/api/internal/finance/planned-items",
+        headers=headers,
+        params={"from": "2026-12-01", "to": "2026-12-31", "status": "skipped"},
+    )
+    assert listed.status_code == 200
+    assert [item["payee"] for item in listed.json()["items"]] == ["Skipped bill"]
+
+
+def test_api_cannot_update_a_plaid_row(books) -> None:
+    now = datetime.now(timezone.utc)
+    with books.begin() as connection:
+        insert_cash_event(
+            connection,
+            id="plaid-row",
+            source="plaid",
+            source_id="bank-txn-1",
+            record_kind="transaction",
+            event_type="outflow",
+            category="utilities",
+            name="City power",
+            amount_cents=4200,
+            due_date="2026-12-04",
+            status="posted",
+            confidence="confirmed",
+            created_at=now,
+            updated_at=now,
+        )
+    response = _client().put(
+        "/api/internal/finance/planned-items/bank-txn-1",
+        json=_item(payee="Should not stick"),
+        headers={"X-Internal-Api-Key": KEY},
+    )
+    assert response.status_code == 409
+    with books.connect() as connection:
+        name = connection.execute(text(
+            "SELECT name FROM cash_events WHERE id = 'plaid-row'"
+        )).scalar_one()
+    assert name == "City power"
+
+
+def test_batch_reports_a_bad_item_without_dropping_the_good_one(books) -> None:
+    response = _client().post(
+        "/api/internal/finance/planned-items/batch",
+        headers={"X-Internal-Api-Key": KEY},
+        json={
+            "idempotency_key": "forecast-2026-12-04",
+            "items": [
+                {"source_id": "finbot:good:2026-12-10", **_item(date="2026-12-10")},
+                {"source_id": "finbot:bad:2026-12-11", **_item(certainty="nope", date="2026-12-11")},
+            ],
+        },
+    )
+    assert response.status_code == 200
+    results = {row["source_id"]: row for row in response.json()["results"]}
+    assert results["finbot:good:2026-12-10"]["ok"] is True
+    assert results["finbot:bad:2026-12-11"]["ok"] is False
+    replay = _client().post(
+        "/api/internal/finance/planned-items/batch",
+        headers={"X-Internal-Api-Key": KEY},
+        json={
+            "idempotency_key": "forecast-2026-12-04",
+            "items": [
+                {"source_id": "finbot:good:2026-12-10", **_item(date="2026-12-10")},
+                {"source_id": "finbot:bad:2026-12-11", **_item(certainty="nope", date="2026-12-11")},
+            ],
+        },
+    )
+    assert replay.json()["replayed"] is True
+
+
+def test_account_backfill_maps_checking_6297_to_macu(books) -> None:
+    assert account_key_for_plaid_account(
+        name="MACU Tax", mask="6297", cash_role="spendable", subtype="checking",
+    ) == "TAX"
+    assert account_key_for_plaid_account(
+        name="Checking", mask="6297", cash_role="spendable", subtype="checking",
+    ) == "MACU"
+    assert account_key_for_plaid_account(name="Citi Simplicity", mask="6352", subtype="credit card") == "CITI"
+    now = datetime.now(timezone.utc)
+    with books.begin() as connection:
+        connection.execute(text("""
+            INSERT INTO plaid_items (
+                id, scope_key, environment, external_item_id, institution_id, display_name,
+                sealed_access_token, status, last_error_code, transactions_cursor,
+                created_by, created_at, updated_at
+            ) VALUES (
+                'item', 'default', 'sandbox', 'ext-item', '', 'MACU',
+                '', 'connected', '', '', 'test', :now, :now
+            )
+        """), {"now": now})
+        connection.execute(text("""
+            INSERT INTO plaid_accounts (
+                id, plaid_item_id, external_account_id, name, official_name, mask,
+                account_type, subtype, cash_role, currency, active, created_at, updated_at
+            ) VALUES (
+                'acct', 'item', 'plaid-acct-6297', 'Checking', 'MACU checking', '6297',
+                'depository', 'checking', 'spendable', 'USD', 1, :now, :now
+            )
+        """), {"now": now})
+        insert_cash_event(
+            connection,
+            id="txn",
+            source="plaid",
+            source_id="txn-1",
+            record_kind="transaction",
+            event_type="outflow",
+            category="utilities",
+            name="Power",
+            amount_cents=1800,
+            due_date="2026-12-03",
+            status="posted",
+            confidence="confirmed",
+            notes=json.dumps({"account_id": "plaid-acct-6297"}),
+            created_at=now,
+            updated_at=now,
+        )
+    assert backfill_plaid_account_keys(books) == 1
+    with books.connect() as connection:
+        key = connection.execute(text("SELECT account_key FROM cash_events WHERE id = 'txn'")).scalar_one()
+    assert key == "MACU"
+
+
+def test_posted_match_links_same_account_direction_and_close_amount() -> None:
+    planned = {
+        "certainty": "certain",
+        "account_key": "MACU",
+        "due_date": "2026-12-04",
+        "event_type": "outflow",
+        "amount_cents": 10_000,
+    }
+    posted = [
+        {"id": "far", "account_key": "MACU", "event_type": "outflow", "amount_cents": 10_000, "due_date": "2026-11-01", "matched_to_id": ""},
+        {"id": "close", "account_key": "MACU", "event_type": "outflow", "amount_cents": 10_100, "due_date": "2026-12-05", "matched_to_id": ""},
+        {"id": "other", "account_key": "CITI", "event_type": "outflow", "amount_cents": 10_000, "due_date": "2026-12-04", "matched_to_id": ""},
+    ]
+    assert pick_posted_match(planned, posted)["id"] == "close"
+    planned["certainty"] = "maybe"
+    assert pick_posted_match(planned, posted) is None

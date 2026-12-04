@@ -619,6 +619,26 @@ control room.
 
 Protected POST routes accept `X-Internal-Api-Key` when `SALES_AGENT_INTERNAL_API_KEY` is configured.
 
+### Finance planned items
+
+Fin Bot keeps upcoming money on the Today page by writing `cash_events` rows
+with `source=finbot`. The header is `X-Internal-Api-Key`. Its value is the
+`SALES_AGENT_INTERNAL_API_KEY` environment variable on the sales-support-agent
+service (Vercel project `anata-agent-staging`). Preview and production each
+have their own value. Do not send a browser session cookie.
+
+- `PUT /api/internal/finance/planned-items/{source_id}` creates or updates one
+  planned item. Repeat calls with the same `source_id` update the row.
+- `POST /api/internal/finance/planned-items/batch` upserts many items under an
+  `idempotency_key`. One bad item does not undo the others.
+- `GET /api/internal/finance/planned-items?from=YYYY-MM-DD&to=YYYY-MM-DD`
+  lists Fin Bot rows.
+
+Amounts are signed integer cents. `account_key` is `MACU`, `CITI`, `WISE`,
+`CHASE`, `CASH`, or `TAX`. `certainty` is `certain`, `likely`, or `maybe`.
+`status` is `planned`, `done`, or `skipped`. The feed will not change a
+`source=plaid` or `source=qbo` row.
+
 ## Anata Building Operations
 
 `/admin/building` is the internal Building Control Room. It brings together:

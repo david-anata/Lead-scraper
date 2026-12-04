@@ -1,4 +1,7 @@
 fastapi
+# FastAPI 0.165 calls OpenTelemetry get_logger with positional arguments.
+# opentelemetry-api 1.46 made those arguments keyword-only and breaks every request.
+opentelemetry-api>=1.44.0,<1.46
 uvicorn
 pydantic
 requests

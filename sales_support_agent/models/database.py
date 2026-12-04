@@ -1008,6 +1008,60 @@ def _backfill_legacy_settlements(engine: Any) -> None:
             """), {"id": obligation_id, "status": status, "now": datetime.utcnow()})
 
 
+def _ensure_cash_register_columns(db_engine: Any) -> None:
+    """Add the account and certainty columns the cash register reads.
+
+    ``create_all`` does not alter an existing table. These columns are
+    nullable or defaulted so older rows keep working.
+    """
+    inspector = inspect(db_engine)
+    tables = set(inspector.get_table_names())
+    dialect = db_engine.dialect.name
+    if "cash_events" in tables:
+        if dialect == "postgresql":
+            with db_engine.begin() as connection:
+                connection.execute(text("""
+                    ALTER TABLE cash_events
+                        ADD COLUMN IF NOT EXISTS account_key VARCHAR(16),
+                        ADD COLUMN IF NOT EXISTS counterparty_account_key VARCHAR(16),
+                        ADD COLUMN IF NOT EXISTS certainty VARCHAR(16) NOT NULL DEFAULT '',
+                        ADD COLUMN IF NOT EXISTS origin VARCHAR(16) NOT NULL DEFAULT '',
+                        ADD COLUMN IF NOT EXISTS finbot_note TEXT NOT NULL DEFAULT ''
+                """))
+                connection.execute(text(
+                    "CREATE INDEX IF NOT EXISTS ix_cash_events_account_key ON cash_events(account_key)"
+                ))
+        elif dialect == "sqlite":
+            columns = {column["name"] for column in inspect(db_engine).get_columns("cash_events")}
+            statements = {
+                "account_key": "ALTER TABLE cash_events ADD COLUMN account_key VARCHAR(16)",
+                "counterparty_account_key": "ALTER TABLE cash_events ADD COLUMN counterparty_account_key VARCHAR(16)",
+                "certainty": "ALTER TABLE cash_events ADD COLUMN certainty VARCHAR(16) NOT NULL DEFAULT ''",
+                "origin": "ALTER TABLE cash_events ADD COLUMN origin VARCHAR(16) NOT NULL DEFAULT ''",
+                "finbot_note": "ALTER TABLE cash_events ADD COLUMN finbot_note TEXT NOT NULL DEFAULT ''",
+            }
+            with db_engine.begin() as connection:
+                for column, statement in statements.items():
+                    if column not in columns:
+                        connection.execute(text(statement))
+                connection.execute(text(
+                    "CREATE INDEX IF NOT EXISTS ix_cash_events_account_key ON cash_events(account_key)"
+                ))
+    if "recurring_templates" in tables:
+        if dialect == "postgresql":
+            with db_engine.begin() as connection:
+                connection.execute(text(
+                    "ALTER TABLE recurring_templates ADD COLUMN IF NOT EXISTS account_key VARCHAR(16)"
+                ))
+        elif dialect == "sqlite":
+            columns = {column["name"] for column in inspect(db_engine).get_columns("recurring_templates")}
+            if "account_key" not in columns:
+                with db_engine.begin() as connection:
+                    connection.execute(text(
+                        "ALTER TABLE recurring_templates ADD COLUMN account_key VARCHAR(16)"
+                    ))
+
+
 def ensure_finance_trust_schema(target_engine: Any | None = None) -> None:
     """Install only additive Phase 0 Finance schema changes.
 
@@ -1043,6 +1097,12 @@ def ensure_finance_trust_schema(target_engine: Any | None = None) -> None:
         Base.metadata.create_all(bind=db_engine, tables=tables, checkfirst=True)
     _ensure_finance_paydown_columns(db_engine)
     _ensure_savings_review_columns(db_engine)
+    _ensure_cash_register_columns(db_engine)
+    try:
+        from sales_support_agent.services.cashflow.account_keys import backfill_plaid_account_keys
+        backfill_plaid_account_keys(db_engine)
+    except Exception:
+        logger.error("Plaid account-key backfill could not start")
 
     inspector = inspect(db_engine)
     if "cash_events" not in set(inspector.get_table_names()):
@@ -1182,6 +1242,11 @@ def _apply_sqlite_compat_migrations(engine: Any) -> None:
             "recurring_rule":        "ALTER TABLE cash_events ADD COLUMN recurring_rule VARCHAR(64) NOT NULL DEFAULT ''",
             "clickup_task_id":       "ALTER TABLE cash_events ADD COLUMN clickup_task_id VARCHAR(64) NOT NULL DEFAULT ''",
             "account_balance_cents": "ALTER TABLE cash_events ADD COLUMN account_balance_cents INTEGER",
+            "account_key":           "ALTER TABLE cash_events ADD COLUMN account_key VARCHAR(16)",
+            "counterparty_account_key": "ALTER TABLE cash_events ADD COLUMN counterparty_account_key VARCHAR(16)",
+            "certainty":             "ALTER TABLE cash_events ADD COLUMN certainty VARCHAR(16) NOT NULL DEFAULT ''",
+            "origin":                "ALTER TABLE cash_events ADD COLUMN origin VARCHAR(16) NOT NULL DEFAULT ''",
+            "finbot_note":           "ALTER TABLE cash_events ADD COLUMN finbot_note TEXT NOT NULL DEFAULT ''",
             "effective_date":        "ALTER TABLE cash_events ADD COLUMN effective_date DATETIME",
             "expected_date":         "ALTER TABLE cash_events ADD COLUMN expected_date DATETIME",
             "recurring_template_id": "ALTER TABLE cash_events ADD COLUMN recurring_template_id TEXT",
@@ -1202,6 +1267,7 @@ def _apply_sqlite_compat_migrations(engine: Any) -> None:
         # where create_all has already made it and SQLite has no IF NOT EXISTS.
         "recurring_templates": {
             "flexibility": "ALTER TABLE recurring_templates ADD COLUMN flexibility VARCHAR(32) NOT NULL DEFAULT 'unknown'",
+            "account_key": "ALTER TABLE recurring_templates ADD COLUMN account_key VARCHAR(16)",
         },
         "finance_action_audit": {
             "idempotency_key": "ALTER TABLE finance_action_audit ADD COLUMN idempotency_key VARCHAR(128)",
@@ -2443,6 +2509,8 @@ def insert_cash_event(conn, *, id, source, source_id, event_type, category,
                        source_status="", source_open_amount_cents=None,
                        source_updated_at=None, match_status="",
                        match_candidates_json=None,
+                       account_key=None, counterparty_account_key=None,
+                       certainty="", origin="", finbot_note="",
                        created_at, updated_at):
     """Single canonical INSERT for cash_events. Use this everywhere instead of inline SQL."""
     due_str = due_date.isoformat() if hasattr(due_date, "isoformat") else (str(due_date)[:10] if due_date else None)
@@ -2456,6 +2524,7 @@ def insert_cash_event(conn, *, id, source, source_id, event_type, category,
             account_balance_cents, bank_transaction_type, bank_reference,
             match_status, match_candidates_json,
             notes, recurring_rule, clickup_task_id, friendly_name,
+            account_key, counterparty_account_key, certainty, origin, finbot_note,
             created_at, updated_at
         ) VALUES (
             :id, :source, :source_id, :record_kind, :event_type, :category,
@@ -2466,6 +2535,7 @@ def insert_cash_event(conn, *, id, source, source_id, event_type, category,
             :account_balance_cents, :bank_transaction_type, :bank_reference,
             :match_status, :match_candidates_json,
             :notes, :recurring_rule, :clickup_task_id, :friendly_name,
+            :account_key, :counterparty_account_key, :certainty, :origin, :finbot_note,
             :created_at, :updated_at
         )
     """), {
@@ -2484,7 +2554,10 @@ def insert_cash_event(conn, *, id, source, source_id, event_type, category,
         "match_status": match_status,
         "match_candidates_json": json.dumps(match_candidates_json or []),
         "notes": notes, "recurring_rule": recurring_rule, "clickup_task_id": clickup_task_id,
-        "friendly_name": friendly_name, "created_at": created_at, "updated_at": updated_at,
+        "friendly_name": friendly_name,
+        "account_key": account_key, "counterparty_account_key": counterparty_account_key,
+        "certainty": certainty or "", "origin": origin or "", "finbot_note": finbot_note or "",
+        "created_at": created_at, "updated_at": updated_at,
     })
 
 

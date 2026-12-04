@@ -45,7 +45,10 @@ from sales_support_agent.services.cashflow.money_brief import (
     render_accounts_page,
     render_calculation_page,
     render_cash_plan_page,
-    render_money_brief_page,
+)
+from sales_support_agent.services.cashflow.cash_register import (
+    load_cash_register,
+    render_cash_register_page,
 )
 from sales_support_agent.services.cashflow.cash_calendar import (
     load_cash_calendar,
@@ -463,7 +466,12 @@ async def cashflow_health(request: Request):
 
 @router.get("", response_class=HTMLResponse)
 @router.get("/", response_class=HTMLResponse)
-async def finance_overview(request: Request, flash: str = ""):
+async def finance_overview(
+    request: Request,
+    flash: str = "",
+    account: str = "all",
+    show: str = "all",
+):
     # Ensure future recurring events exist — runs fast after first call
     # (subsequent calls just verify existing rows and return quickly).
     async def _expand():
@@ -498,7 +506,8 @@ async def finance_overview(request: Request, flash: str = ""):
             _forecast_logger.warning("[overview] background Plaid refresh failed: %s", exc)
     asyncio.create_task(_refresh_stale_plaid())
     brief, cache_hit = await _load_request_finance_brief(request)
-    response = HTMLResponse(render_money_brief_page(brief, flash=flash))
+    register = await asyncio.to_thread(load_cash_register, account=account, show=show)
+    response = HTMLResponse(render_cash_register_page(register, flash=flash))
     response.headers["X-Finance-Brief-Cache"] = "hit" if cache_hit else "miss"
     return response
 

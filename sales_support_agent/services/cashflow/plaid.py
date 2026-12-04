@@ -628,6 +628,10 @@ def _upsert_transaction(connection: Any, transaction: Mapping[str, Any], *, now:
         "account_id": str(transaction.get("account_id") or ""),
         "pending_transaction_id": str(transaction.get("pending_transaction_id") or ""),
     }, sort_keys=True, separators=(",", ":"))
+    from sales_support_agent.services.cashflow.account_keys import account_key_for_external_id
+    account_key = account_key_for_external_id(
+        connection, str(transaction.get("account_id") or "")
+    )
     if event:
         connection.execute(text("""
             UPDATE cash_events SET event_type=:event_type, amount_cents=:amount,
@@ -635,7 +639,8 @@ def _upsert_transaction(connection: Any, transaction: Mapping[str, Any], *, now:
                 name=:name, description=:description, vendor_or_customer=:name,
                 category=:category, subcategory=:subcategory,
                 bank_transaction_type=:transaction_code, notes=:notes,
-                confidence=:confidence, updated_at=:now
+                confidence=:confidence, account_key=:account_key, origin='plaid',
+                updated_at=:now
             WHERE id=:id
         """), {"event_type": event_type, "amount": cents, "posted_date": posted_date,
                 "status": "pending" if pending else "posted", "name": description,
@@ -643,6 +648,7 @@ def _upsert_transaction(connection: Any, transaction: Mapping[str, Any], *, now:
                 "subcategory": pfc_detailed[:64], "transaction_code": transaction_code,
                 "notes": metadata_note,
                 "confidence": "estimated" if pending else "confirmed",
+                "account_key": account_key,
                 "now": now, "id": event_id})
     else:
         insert_cash_event(
@@ -654,6 +660,7 @@ def _upsert_transaction(connection: Any, transaction: Mapping[str, Any], *, now:
             confidence="estimated" if pending else "confirmed",
             bank_transaction_type=transaction_code, bank_reference=external_id,
             notes=metadata_note,
+            account_key=account_key, origin="plaid",
             created_at=now, updated_at=now,
         )
     payload_hash = hashlib.sha256(json.dumps(dict(transaction), sort_keys=True, default=str).encode()).hexdigest()
