@@ -333,6 +333,37 @@ def test_abby_route_runs_enrich_after_abby_and_isolates_failure(monkeypatch, cap
     assert "[enrich-via-abby] hook failed" in caplog.text
 
 
+def test_abby_window_stores_progress_details(engine, enrich_on):
+    import json
+
+    def run_job(**_kwargs):
+        return {
+            "ran": True,
+            "pushed": 0,
+            "reason": "",
+            "report": {
+                "companies_tried": 75,
+                "rows_recorded": 75,
+                "contacts_found": 2,
+                "stopped_reason": "Out of Apollo credits.",
+                "skip_reasons": {"apollo_stopped": 75, "prospeo_no_person": 73},
+            },
+        }
+
+    job.maybe_run_enrich_from_abby(now=EARLY, engine=engine, run_job=run_job)
+    with engine.connect() as conn:
+        raw = conn.execute(text(
+            "SELECT details_json FROM scheduled_job_runs WHERE job_key = :job_key"
+        ), {"job_key": job._VIA_ABBY_JOB_KEY}).scalar()
+    details = json.loads(raw)
+    assert details["companies_tried"] == 75
+    assert details["rows_recorded"] == 75
+    assert details["contacts_found"] == 2
+    assert details["stopped_reason"] == "Out of Apollo credits."
+    assert details["skip_reasons"]["apollo_stopped"] == 75
+    assert details["source"] == "abby"
+
+
 def test_abby_route_keeps_abby_result_when_enrich_returns(monkeypatch):
     monkeypatch.setenv("CRON_SECRET", "cron-secret-value")
 

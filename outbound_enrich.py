@@ -333,6 +333,7 @@ class EnrichReport:
     skipped_apollo_cap: int = 0
     prospeo_exhausted: bool = False
     skip_reasons: dict[str, int] = field(default_factory=dict)
+    rows_recorded: int = 0
 
     @property
     def find_rate(self) -> float:
@@ -364,6 +365,7 @@ class EnrichReport:
             "skipped_apollo_cap": self.skipped_apollo_cap,
             "prospeo_exhausted": self.prospeo_exhausted,
             "skip_reasons": dict(self.skip_reasons),
+            "rows_recorded": self.rows_recorded,
         }
 
 
@@ -444,9 +446,11 @@ def order_leads_for_enrich(engine, leads: list[dict[str, Any]], *, since_utc) ->
     the whole run. Social and every other non-baseline recipe keep the
     order they arrived in. ``leads`` from ``load_leads`` is newest first.
     ``icp_baseline`` is enriched only while its row is active with a
-    positive cap, and only for companies first seen on or after
-    ``BASELINE_NEW_LEAD_FROM``. A throttled or zero-cap row does not
-    let those companies through the general list.
+    positive cap, and those companies are taken ahead of ``amz_off``.
+    AGENT SDR does not use the ``BASELINE_NEW_LEAD_FROM`` cutoff, so an
+    older baseline company is eligible while that feed is open. A
+    throttled or zero-cap row does not let those companies through the
+    general list.
 
     Older signal brands are loaded from the lead table. They are not
     limited to the newest page, which is where ``icp_baseline`` and
@@ -497,15 +501,20 @@ def _order_leads_for_enrich(engine, general: list[dict[str, Any]], *, since_utc)
     def _feeds_today(lead: dict[str, Any]) -> bool:
         """Baseline enters the campaign bucket only while that feed is open.
 
-        The date cutoff applies even when the row is throttled or uncapped.
-        Those states are not in ``ordered_rows``, so this only admits a new
-        company onto an active, positive-cap baseline row.
+        A throttled or zero-cap row is not in ``ordered_rows``, so this only
+        admits a company onto an active, positive-cap baseline row. AGENT SDR
+        baseline leads skip ``BASELINE_NEW_LEAD_FROM``.
         """
 
         if str(lead.get("recipe") or "").strip() != "icp_baseline":
             return True
         if not active_baseline:
             return False
+        # AGENT SDR copy does not depend on the 2026-11-20 restart. Older
+        # baseline companies are eligible while this feed is open. The
+        # cutoff remains for a baseline lead that is not bound for AGENT SDR.
+        if _push.bound_for_agent_sdr("icp_baseline"):
+            return True
         return baseline_company_is_new(lead.get("first_seen_at"))
 
     owner: dict[str, str] = {}
@@ -559,10 +568,18 @@ def _order_leads_for_enrich(engine, general: list[dict[str, Any]], *, since_utc)
 
     import outbound_campaign_source as _priority_source
 
-    first = [str(row["recipe_key"]) for row in ordered_rows if str(row["recipe_key"]) in _priority_source._ENRICH_FIRST]
-    first.sort(key=lambda key: _priority_source._ENRICH_FIRST.index(key))
-    later = [str(row["recipe_key"]) for row in ordered_rows if str(row["recipe_key"]) not in _priority_source._ENRICH_FIRST]
-    priority = _interleave([buckets[key] for key in first]) + _interleave([buckets[key] for key in later])
+    present = [str(row["recipe_key"]) for row in ordered_rows]
+    baseline_keys = [key for key in present if key == "icp_baseline"]
+    first = [
+        key for key in _priority_source._ENRICH_FIRST
+        if key in present and key not in baseline_keys
+    ]
+    later = [key for key in present if key not in baseline_keys and key not in first]
+    priority = (
+        _interleave([buckets[key] for key in baseline_keys])
+        + _interleave([buckets[key] for key in first])
+        + _interleave([buckets[key] for key in later])
+    )
     seen: set[str] = set()
     ordered: list[dict[str, Any]] = []
     for lead in priority:
@@ -675,6 +692,12 @@ def run_enrichment(
         )
     prospeo_exhausted = False
     apollo_stopped = False
+    apollo_failure_reason = ""
+    apollo_stop_logged = False
+
+    def _save_domain(*args: Any, **kwargs: Any) -> None:
+        _record_domain(engine, *args, **kwargs)
+        report.rows_recorded += 1
 
     leads_by_domain: dict[str, dict[str, Any]] = {}
     for lead in leads:
@@ -717,8 +740,8 @@ def run_enrichment(
             if seen:
                 report.skipped_in_instantly += 1
                 try:
-                    _record_domain(engine, domain, "in_instantly", 0, 0,
-                                   "Already a lead in Instantly; not contacted again.")
+                    _save_domain(domain, "in_instantly", 0, 0,
+                                 "Already a lead in Instantly; not contacted again.")
                 except Exception:  # noqa: BLE001
                     logger.exception("[outbound-enrich] could not mark %s", domain)
                 continue
@@ -728,15 +751,15 @@ def run_enrichment(
         if country and country != "US":
             report.skipped_not_us += 1
             try:
-                _record_domain(engine, domain, "not_us", 0, 0, "StoreLeads country is not US.")
+                _save_domain(domain, "not_us", 0, 0, "StoreLeads country is not US.")
             except Exception:  # noqa: BLE001
                 logger.exception("[outbound-enrich] could not mark %s", domain)
             continue
         if _contacts.is_platform_subdomain(domain):
             report.skipped_platform += 1
             try:
-                _record_domain(
-                    engine, domain, "platform", 0, 0,
+                _save_domain(
+                    domain, "platform", 0, 0,
                     "Platform subdomain is not searchable.",
                 )
             except Exception:  # noqa: BLE001
@@ -765,8 +788,8 @@ def run_enrichment(
             report.credits_used += res.credits_used
             report.stopped_reason = res.reason
             try:
-                _record_domain(
-                    engine, domain, _CREDIT_HOLD, 0, res.credits_used, res.reason,
+                _save_domain(
+                    domain, _CREDIT_HOLD, 0, res.credits_used, res.reason,
                 )
             except Exception:  # noqa: BLE001
                 logger.exception("[outbound-enrich] could not save credits for %s", domain)
@@ -782,9 +805,24 @@ def run_enrichment(
             apollo_stopped=apollo_stopped,
             max_contacts=max_contacts,
             rank_title=find_kwargs.get("rank_title"),
+            apollo_stop_reason=apollo_failure_reason,
         )
         prospeo_exhausted = decision.prospeo_exhausted
         apollo_stopped = decision.apollo_stopped
+        if decision.apollo_unavailable_reason:
+            apollo_failure_reason = decision.apollo_unavailable_reason
+        elif decision.apollo_stopped and decision.stop_reason and not apollo_failure_reason:
+            apollo_failure_reason = decision.stop_reason
+        if apollo_stopped and apollo_failure_reason and not apollo_stop_logged:
+            logger.warning(
+                "[outbound-enrich] Apollo fallback stopped for this run: %s",
+                apollo_failure_reason,
+            )
+            apollo_stop_logged = True
+        if decision.apollo_stopped and decision.fallback_reason and not decision.result.contacts:
+            report.skip_reasons["apollo_stopped"] = (
+                report.skip_reasons.get("apollo_stopped", 0) + 1
+            )
         report.prospeo_exhausted = prospeo_exhausted
         if decision.prospeo_exhausted and not was_exhausted:
             logger.info(
@@ -814,8 +852,8 @@ def run_enrichment(
             # Leave it eligible. A recorded none would never be tried again.
             if res.credits_used or decision.apollo_credits:
                 try:
-                    _record_domain(
-                        engine, domain, _CREDIT_HOLD, 0, res.credits_used,
+                    _save_domain(
+                        domain, _CREDIT_HOLD, 0, res.credits_used,
                         res.reason or decision.stop_reason,
                         apollo_credits=decision.apollo_credits,
                     )
@@ -828,8 +866,8 @@ def run_enrichment(
         fresh = [c for c in res.contacts if c.email not in emails_seen]
         status = "found" if fresh else ("duplicate" if res.contacts else "none")
         try:
-            _record_domain(
-                engine, domain, status, len(fresh), res.credits_used, res.reason,
+            _save_domain(
+                domain, status, len(fresh), res.credits_used, res.reason,
                 apollo_credits=decision.apollo_credits,
             )
             for c in fresh:
@@ -856,6 +894,9 @@ def run_enrichment(
                 if _openers.angle_is_filler(angle):
                     angle, angle_src = "", "none"
                 hold = _openers.opener_hold_reason(line, opener_lead)
+                if hold and _push.bound_for_agent_sdr(lead.get("recipe")):
+                    # AGENT SDR does not render personalization or brandAngle.
+                    hold = ""
                 if hold:
                     logger.info(
                         "[outbound-enrich] holding %s at %s: %s",
@@ -966,9 +1007,15 @@ def _set_opener_hold(engine, email: str, reason: str) -> None:
 
 
 def release_held_openers(engine) -> int:
-    """Send a held contact forward once a shopper-visible fact exists.
+    """Send a held contact forward once it can be pushed.
 
-    A missing profile table leaves the hold in place. Nothing is pushed here.
+    AGENT SDR contacts are released without a shopper-visible opener. That
+    sequence does not use the opener or the brand angle. Other routes still
+    wait for a shopper-visible opener, and a brand angle that would be held
+    again stays held so the same row is not released and re-held every hour.
+
+    A missing profile table leaves a non-SDR hold in place. Nothing is pushed
+    here.
     """
 
     if engine is None:
@@ -1000,8 +1047,27 @@ def release_held_openers(engine) -> int:
             "recipe": recipe, "tier": tier,
             "store_profile": profiles.get(domain_key) or {},
         }
+        if _push.bound_for_agent_sdr(recipe):
+            with engine.begin() as conn:
+                conn.execute(text(
+                    f"UPDATE {_PEOPLE} SET skip_reason = '' "
+                    "WHERE email = :e AND pushed_at IS NULL "
+                    "AND COALESCE(skip_reason, '') LIKE :prefix"
+                ), {"e": email, "prefix": _openers.OPENER_HOLD_PREFIX + "%"})
+            logger.info(
+                "[outbound-enrich] %s at %s released: AGENT SDR does not use an opener",
+                email, domain_key,
+            )
+            released += 1
+            continue
         opener, angle = _openers.shopper_lines(lead)
         if _openers.opener_hold_reason(opener, lead):
+            continue
+        if _openers.angle_hold_reason(angle, lead):
+            logger.info(
+                "[outbound-enrich] %s at %s stays held: %s",
+                email, domain_key, _openers.angle_hold_reason(angle, lead),
+            )
             continue
         if _openers.angle_is_filler(angle):
             angle = ""
@@ -1132,19 +1198,51 @@ def departed_emails(engine) -> set[str]:
     return found
 
 
+def _agent_sdr_daily_room(engine) -> int:
+    """How many more leads AGENT SDR can take today.
+
+    The number is Instantly's ``daily_max_leads`` minus leads already marked
+    pushed to that campaign since Denver midnight. This does not call Instantly
+    and does not change the campaign's daily limit.
+    """
+
+    cap = max(0, int(_push.AGENT_SDR_DAILY_MAX_LEADS))
+    if engine is None or cap == 0:
+        return cap
+    from datetime import datetime, time as dtime, timezone
+    from zoneinfo import ZoneInfo
+
+    local = datetime.now(ZoneInfo("America/Denver"))
+    midnight = datetime.combine(local.date(), dtime.min, tzinfo=local.tzinfo)
+    since = midnight.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        with engine.connect() as conn:
+            used = conn.execute(text(
+                f"SELECT COUNT(*) FROM {_PEOPLE} "
+                "WHERE campaign_id = :c AND pushed_at IS NOT NULL AND pushed_at >= :t"
+            ), {"c": _push.LIVE_CAMPAIGN_ID, "t": since}).scalar()
+    except Exception:  # noqa: BLE001
+        logger.exception("[outbound-enrich] could not count today's AGENT SDR pushes")
+        return cap
+    return max(0, cap - int(used or 0))
+
+
 def push_pending(engine, campaign_id: str, *, dry_run: bool = True, limit: int = 500,
                  push: Optional[Callable[..., _push.PushOutcome]] = None) -> dict[str, Any]:
     """Add not-yet-pushed contacts to Instantly, one campaign per recipe group.
 
-    A recipe on ``outbound_campaigns`` with status active or throttled goes
-    to that campaign when the recipe is mapped. ``icp_baseline`` goes to
-    AGENT SDR. ``cut`` and ``proposed`` recipes stay unpushed. Filler
-    recipes stay queued unless stored signals prove a v2 recipe.
+    With ``OUTBOUND_ROUTE_ALL_TO_AGENT_SDR`` on (the default), every contact
+    except ``redo_partner``, ``sales_org``, revenue-band experiments, and
+    ``abby_reengage`` goes to AGENT SDR. That overrides ``outbound_campaigns``
+    and ``RECIPE_CAMPAIGN_MAP``. ``false``, ``0``, or ``off`` restores the
+    table: an active or throttled mapped recipe uses its row, ``icp_baseline``
+    still goes to AGENT SDR, and cut or proposed recipes stay unpushed.
     ``campaign_id`` and
     ``OUTBOUND_INSTANTLY_CAMPAIGN_ID`` are not used, including when that
     variable still names Trial Offer Oct. ``redo_partner`` is left unpushed.
-    Suppressed emails and domains, departed contacts, and role inboxes are left
-    unpushed and, on a live push, marked so they do not clog the queue. A
+    Suppressed emails and domains, departed contacts, role inboxes, and
+    non-US contacts are left unpushed and, on a live push, marked so they do
+    not clog the queue. AGENT SDR adds stay within ``daily_max_leads``. A
     contact is marked pushed only when
     Instantly accepted that campaign's batch with no errors. If the suppression
     list cannot be read, nothing is pushed.
@@ -1221,6 +1319,7 @@ def push_pending(engine, campaign_id: str, *, dry_run: bool = True, limit: int =
     queued = 0
     for person in allowed:
         domain_key = str(person.get("domain") or "").strip().lower()
+        recipe_name = str(person.get("recipe") or "").strip()
         profile = profiles.get(domain_key) or {}
         copy_lead = {
             "brand": person.get("brand"),
@@ -1232,9 +1331,12 @@ def push_pending(engine, campaign_id: str, *, dry_run: bool = True, limit: int =
             "campaign_name": person.get("campaign_name"),
             "store_profile": profile,
         }
-        copy_reason = _openers.opener_hold_reason(
-            str(person.get("opener") or ""), copy_lead,
-        ) or _openers.angle_hold_reason(str(person.get("brand_angle") or ""), copy_lead)
+        sdr_bound = _push.bound_for_agent_sdr(recipe_name)
+        copy_reason = ""
+        if not sdr_bound:
+            copy_reason = _openers.opener_hold_reason(
+                str(person.get("opener") or ""), copy_lead,
+            ) or _openers.angle_hold_reason(str(person.get("brand_angle") or ""), copy_lead)
         if copy_reason:
             held_copy += 1
             logger.info(
@@ -1250,8 +1352,6 @@ def push_pending(engine, campaign_id: str, *, dry_run: bool = True, limit: int =
                 "[outbound-enrich] cleared filler brand angle for %s",
                 person.get("email"),
             )
-        recipe_name = str(person.get("recipe") or "").strip()
-        domain_key = str(person.get("domain") or "").strip().lower()
         signals = list(signals_by_domain.get(domain_key) or [])
         extra = person.get("signals") or []
         if isinstance(extra, str):
@@ -1260,6 +1360,9 @@ def push_pending(engine, campaign_id: str, *, dry_run: bool = True, limit: int =
         target, status, route_name = _push.resolve_recipe_campaign(
             recipe_name, signals, campaign_map=campaign_map, blocked=routing.blocked,
         )
+        if _push.route_all_to_agent_sdr() and not _push.agent_sdr_route_excluded(recipe_name):
+            target = _push.LIVE_CAMPAIGN_ID
+            status = "routed"
         if status == "blocked":
             held += 1
             continue
@@ -1274,6 +1377,26 @@ def push_pending(engine, campaign_id: str, *, dry_run: bool = True, limit: int =
         if route_name and route_name != recipe_name:
             body["custom_variables"]["source_recipe"] = recipe_name
         groups.setdefault(target, []).append((person, body))
+    deferred = 0
+    live_items = groups.get(_push.LIVE_CAMPAIGN_ID)
+    if live_items:
+        room = _agent_sdr_daily_room(engine)
+        if len(live_items) > room:
+            deferred = len(live_items) - room
+            if room <= 0:
+                groups.pop(_push.LIVE_CAMPAIGN_ID, None)
+            else:
+                groups[_push.LIVE_CAMPAIGN_ID] = live_items[:room]
+            logger.info(
+                "[outbound-enrich] AGENT SDR daily_max_leads leaves %s contacts for a later run",
+                deferred,
+            )
+    daily_note = ""
+    if deferred:
+        daily_note = (
+            f"Left {deferred} AGENT SDR contacts for a later run so today's adds "
+            f"stay within daily_max_leads ({_push.AGENT_SDR_DAILY_MAX_LEADS})."
+        )
     if not groups:
         bits = []
         if excluded:
@@ -1287,6 +1410,8 @@ def push_pending(engine, campaign_id: str, *, dry_run: bool = True, limit: int =
         waiting = max(held_copy, _count_opener_holds(engine))
         if waiting:
             bits.append(f"Held {waiting} contacts with no shopper-visible opener.")
+        if daily_note:
+            bits.append(daily_note)
         return _empty_push(
             dry_run=dry_run, suppressed=len(blocked), excluded=excluded,
             held=held + waiting,
@@ -1339,6 +1464,8 @@ def push_pending(engine, campaign_id: str, *, dry_run: bool = True, limit: int =
     waiting = max(held_copy, _count_opener_holds(engine))
     if waiting:
         note = f"{note} Held {waiting} contacts with no shopper-visible opener.".strip()
+    if daily_note:
+        note = f"{note} {daily_note}".strip()
     return {
         "pending": sum(len(items) for items in groups.values()),
         "pushed": pushed, "created": created, "skipped": skipped,

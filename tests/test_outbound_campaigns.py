@@ -143,7 +143,8 @@ def test_cut_and_proposed_are_blocked(engine):
     assert routing.by_recipe["amz_on"]
 
 
-def test_push_pending_uses_the_table_and_holds_cut_recipes(engine):
+def test_push_pending_uses_the_table_and_holds_cut_recipes(engine, monkeypatch):
+    monkeypatch.setenv("OUTBOUND_ROUTE_ALL_TO_AGENT_SDR", "false")
     campaigns.ensure_tables(engine)
     with engine.begin() as conn:
         conn.execute(text(
@@ -181,7 +182,8 @@ def test_push_pending_uses_the_table_and_holds_cut_recipes(engine):
     assert len(oe.unpushed(engine)) == 1
 
 
-def test_push_pending_falls_back_when_the_table_is_empty(engine):
+def test_push_pending_falls_back_when_the_table_is_empty(engine, monkeypatch):
+    monkeypatch.setenv("OUTBOUND_ROUTE_ALL_TO_AGENT_SDR", "false")
     campaigns.ensure_tables(engine)
     with engine.begin() as conn:
         conn.execute(text("DELETE FROM outbound_campaigns"))
@@ -205,6 +207,8 @@ def test_push_pending_falls_back_when_the_table_is_empty(engine):
 
 
 def test_push_pending_falls_back_when_the_table_cannot_be_read(engine, monkeypatch):
+    monkeypatch.setenv("OUTBOUND_ROUTE_ALL_TO_AGENT_SDR", "false")
+
     def explode(_engine):
         raise RuntimeError("database down")
 

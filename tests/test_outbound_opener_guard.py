@@ -219,7 +219,7 @@ def test_skipped_lead_stays_unpushed_with_a_reason():
         "brand": "CMY Cubes",
         "niche": "food_beverage",
         "categories": ["food_beverage"],
-        "recipe": "amz_on",
+        "recipe": "abby_reengage",
         "tier": "A",
         "store_profile": {"store_locator_page": "https://cmycubes.com/pages/stores"},
     }

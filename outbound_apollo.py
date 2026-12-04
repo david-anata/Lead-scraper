@@ -489,9 +489,48 @@ class FallbackDecision:
     stop_run: bool = False
     stop_reason: str = ""
     fallback_reason: str = ""
+    apollo_unavailable_reason: str = ""
     unverified_skipped: int = 0
     apollo_called: bool = False
     cap_blocked: bool = False
+
+
+_FINISHED_PROSPEO_MISS = frozenset({"prospeo_no_person", "prospeo_no_verified_email"})
+
+
+def _apollo_unavailable_text(reason: str) -> str:
+    text = " ".join(str(reason or "").split())
+    return text or "Apollo unavailable."
+
+
+def _finish_apollo_unavailable(
+    decision: FallbackDecision,
+    prospeo: contacts.FindResult,
+    apollo_reason: str,
+) -> None:
+    """Record a finished Prospeo miss when Apollo cannot search.
+
+    A credit outage or a rejected key is not a reason to retry the same
+    domain every hour. Out-of-credits, rate-limit, and transient Prospeo
+    results do not use this path.
+    """
+
+    why = _apollo_unavailable_text(apollo_reason)
+    decision.leave_open = False
+    decision.apollo_stopped = True
+    decision.apollo_unavailable_reason = why
+    decision.result = contacts.FindResult(
+        domain=prospeo.domain,
+        credits_used=prospeo.credits_used,
+        candidates_seen=prospeo.candidates_seen,
+        reason=f"Prospeo found nobody; Apollo unavailable: {why}"[:500],
+    )
+
+
+def _finished_prospeo_miss(reason: str, prospeo: contacts.FindResult) -> bool:
+    if prospeo.transient_failure or prospeo.rate_limited or prospeo.credits_exhausted:
+        return False
+    return reason in _FINISHED_PROSPEO_MISS
 
 
 def decide_fallback(
@@ -505,6 +544,7 @@ def decide_fallback(
     apollo_stopped: bool,
     max_contacts: int,
     rank_title: Optional[Callable[[str], Optional[int]]] = None,
+    apollo_stop_reason: str = "",
 ) -> FallbackDecision:
     """Choose Apollo or keep the Prospeo result.
 
@@ -512,6 +552,9 @@ def decide_fallback(
     response, so the caller did not call Prospeo again. A verified Prospeo
     contact is never replaced. When the Apollo key is missing, credit and
     rate-limit misses still stop the run the way they did before this fallback.
+    A finished Prospeo miss (no person, or no verified email) is recorded
+    when Apollo is stopped, out of credits, or rejected. Prospeo credit,
+    rate-limit, and transient failures stay open.
     """
 
     decision = FallbackDecision(
@@ -534,10 +577,15 @@ def decide_fallback(
             decision.stop_reason = prospeo.reason or "Out of contact-finder credits."
         return decision
     if apollo_stopped:
+        if _finished_prospeo_miss(reason, prospeo):
+            _finish_apollo_unavailable(
+                decision, prospeo, apollo_stop_reason or "Apollo unavailable.",
+            )
+            return decision
         decision.leave_open = True
         if decision.prospeo_exhausted:
             decision.stop_run = True
-            decision.stop_reason = "Apollo fallback is stopped for this run."
+            decision.stop_reason = apollo_stop_reason or "Apollo fallback is stopped for this run."
         return decision
     remaining = max(0, int(apollo_credit_budget) - int(apollo_spent))
     if remaining <= 0:
@@ -597,6 +645,18 @@ def decide_fallback(
 
     blocked = _retryable_apollo(apollo_res)
     if blocked:
+        if _finished_prospeo_miss(reason, prospeo) and (
+            apollo_res.credits_exhausted or apollo_res.auth_failed
+        ):
+            _finish_apollo_unavailable(
+                decision,
+                prospeo,
+                apollo_res.reason or (
+                    "Out of Apollo credits." if apollo_res.credits_exhausted
+                    else "Apollo API key was rejected."
+                ),
+            )
+            return decision
         decision.leave_open = True
         decision.cap_blocked = (apollo_res.reason or "") == "Apollo credit budget reached."
         decision.result = contacts.FindResult(
