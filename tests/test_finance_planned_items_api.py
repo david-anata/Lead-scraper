@@ -344,3 +344,57 @@ def test_posted_match_links_same_account_direction_and_close_amount() -> None:
     assert pick_posted_match(planned, posted)["id"] == "close"
     planned["certainty"] = "maybe"
     assert pick_posted_match(planned, posted) is None
+
+
+class _PostgresEngine:
+    class dialect:
+        name = "postgresql"
+
+    def connect(self):
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+    def execute(self, *_args, **_kwargs):
+        return None
+
+
+def test_vercel_boot_skips_schema_migrations(monkeypatch) -> None:
+    monkeypatch.setenv("VERCEL", "1")
+    from sales_support_agent.models import database as db
+
+    monkeypatch.setattr(
+        db,
+        "_apply_postgres_compat_migrations",
+        lambda _engine: (_ for _ in ()).throw(AssertionError("migrated")),
+    )
+    skipped = {}
+    monkeypatch.setattr(db, "_skip_postgres_schema_changes", lambda _engine: skipped.setdefault("yes", True))
+    factory = type("Factory", (), {"kw": {"bind": _PostgresEngine()}})()
+    db.init_database(factory)
+    assert skipped["yes"] is True
+
+
+def test_permission_denied_does_not_abort_database_boot(monkeypatch) -> None:
+    monkeypatch.delenv("VERCEL", raising=False)
+    monkeypatch.delenv("VERCEL_ENV", raising=False)
+    monkeypatch.delenv("VERCEL_URL", raising=False)
+    from sales_support_agent.models import database as db
+
+    monkeypatch.setattr(db, "inspect", lambda _engine: type("Inspector", (), {"get_table_names": lambda self: ["lead_mirrors"]})())
+    monkeypatch.setattr(
+        db,
+        "_apply_postgres_compat_migrations",
+        lambda _engine: (_ for _ in ()).throw(
+            Exception("(psycopg2.errors.InsufficientPrivilege) permission denied for schema public")
+        ),
+    )
+    skipped = {}
+    monkeypatch.setattr(db, "_skip_postgres_schema_changes", lambda _engine: skipped.setdefault("yes", True))
+    factory = type("Factory", (), {"kw": {"bind": _PostgresEngine()}})()
+    db.init_database(factory)
+    assert skipped["yes"] is True

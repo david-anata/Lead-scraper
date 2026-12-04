@@ -106,6 +106,35 @@ def init_cashflow_db(db_url: str) -> None:
     logger.info("Cashflow DB initialized: %s", db_url.split("@")[-1][:40] if "@" in db_url else db_url[:40])
 
 
+def _hosted_data_role() -> bool:
+    """True when this process is Vercel and must not own the database schema.
+
+    The platform sets VERCEL at runtime. Also treat VERCEL_ENV and VERCEL_URL
+    as the same signal so a boot still skips DDL if only one of them is present.
+    """
+
+    return any(os.getenv(name) for name in ("VERCEL", "VERCEL_ENV", "VERCEL_URL"))
+
+
+def _schema_change_refused(exc: BaseException) -> bool:
+    message = str(exc).lower()
+    return "insufficientprivilege" in message or "permission denied" in message
+
+
+def _skip_postgres_schema_changes(engine: Any) -> None:
+    """Keep serving when this database role cannot change the schema."""
+
+    try:
+        _ensure_cash_register_columns(engine)
+        from sales_support_agent.services.cashflow.account_keys import (
+            backfill_plaid_account_keys,
+        )
+        backfill_plaid_account_keys(engine)
+    except Exception:
+        logger.error("Cash register columns were not added on this database")
+    logger.info("Skipping Postgres schema migrations in Vercel runtime")
+
+
 def init_database(session_factory: sessionmaker[Session]) -> None:
     from sales_support_agent.services.outbound_batches import ensure_tables as ensure_outbound_batch_schema
     from sales_support_agent.services.outbound_memory import ensure_outbound_schema
@@ -137,6 +166,13 @@ def init_database(session_factory: sessionmaker[Session]) -> None:
         _ensure_outbound_campaign_tables(engine)
         return
 
+    # Vercel's runtime credential can read and write rows, and it cannot own
+    # the schema. Decide that before listing tables: an empty table list must
+    # not fall through into CREATE TABLE on that role.
+    if _hosted_data_role():
+        _skip_postgres_schema_changes(engine)
+        return
+
     # Production deployments use a persistent Postgres database. Running
     # `create_all` on every boot slows startup enough to interfere with
     # Render's promotion health checks. We only bootstrap a fresh Postgres
@@ -146,43 +182,39 @@ def init_database(session_factory: sessionmaker[Session]) -> None:
         connection.execute(text("SELECT 1"))
     inspector = inspect(engine)
     existing_postgres_tables = inspector.get_table_names()
-    if not existing_postgres_tables:
-        Base.metadata.create_all(bind=engine)
-    elif os.getenv("VERCEL"):
-        # Vercel's runtime credential is intentionally a data-access role, not
-        # the schema owner. The persistent database is migrated separately.
-        # The cash register only needs a few nullable columns. Try them, and
-        # keep serving if this role is not allowed to change the schema.
-        try:
-            _ensure_cash_register_columns(engine)
-            from sales_support_agent.services.cashflow.account_keys import (
-                backfill_plaid_account_keys,
-            )
-            backfill_plaid_account_keys(engine)
-        except Exception:
-            logger.error("Cash register columns were not added on this database")
-        logger.info("Skipping Postgres schema migrations in Vercel runtime")
-        return
-    _apply_postgres_compat_migrations(engine)
-    _ensure_building_tables(engine)
-    _ensure_building_columns(engine)
-    _ensure_finance_settlement_tables(engine)
-    _ensure_plaid_environment_column(engine)
-    ensure_finance_trust_schema(engine)
-    _backfill_legacy_settlements(engine)
-    _ensure_hr_tables(engine)
-    _ensure_content_tables(engine)
-    _ensure_hr_columns(engine)
-    _ensure_email_login_table(engine)
-    _repair_legacy_building_event_inquiries(session_factory)
-    ensure_job_lease_schema(engine)
-    ensure_website_ops_storage_schema(engine)
-    ensure_outbound_schema(engine)
-    ensure_outbound_settings_schema(engine, force=True)
-    ensure_outbound_batch_schema(engine, force=True)
-    _ensure_outbound_enrich_tables(engine)
-    _ensure_outbound_campaign_tables(engine)
-    _ensure_sales_call_tables(engine)
+    try:
+        if not existing_postgres_tables:
+            Base.metadata.create_all(bind=engine)
+        _apply_postgres_compat_migrations(engine)
+        _ensure_building_tables(engine)
+        _ensure_building_columns(engine)
+        _ensure_finance_settlement_tables(engine)
+        _ensure_plaid_environment_column(engine)
+        ensure_finance_trust_schema(engine)
+        _backfill_legacy_settlements(engine)
+        _ensure_hr_tables(engine)
+        _ensure_content_tables(engine)
+        _ensure_hr_columns(engine)
+        _ensure_email_login_table(engine)
+        _repair_legacy_building_event_inquiries(session_factory)
+        ensure_job_lease_schema(engine)
+        ensure_website_ops_storage_schema(engine)
+        ensure_outbound_schema(engine)
+        ensure_outbound_settings_schema(engine, force=True)
+        ensure_outbound_batch_schema(engine, force=True)
+        _ensure_outbound_enrich_tables(engine)
+        _ensure_outbound_campaign_tables(engine)
+        _ensure_sales_call_tables(engine)
+    except Exception as exc:
+        if not _schema_change_refused(exc):
+            raise
+        logger.error(
+            "Postgres schema migrations skipped after a permission error "
+            "(vercel=%s vercel_env=%s)",
+            bool(os.getenv("VERCEL")),
+            bool(os.getenv("VERCEL_ENV")),
+        )
+        _skip_postgres_schema_changes(engine)
 
 
 def _ensure_sales_call_tables(engine: Any) -> None:
