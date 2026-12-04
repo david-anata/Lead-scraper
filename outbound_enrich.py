@@ -1096,12 +1096,14 @@ def _mark_skipped(engine, people: list[dict[str, Any]]) -> None:
 
 
 def _empty_push(*, dry_run: bool, suppressed: int = 0, excluded: int = 0,
-                held: int = 0, queued: int = 0, note: str = "Nothing to push.",
+                held: int = 0, queued: int = 0, released: int = 0,
+                note: str = "Nothing to push.",
                 errors: Optional[list[str]] = None) -> dict[str, Any]:
     return {
         "pending": 0, "pushed": 0, "created": 0, "skipped": 0,
         "suppressed": suppressed, "excluded_recipes": excluded, "held": held,
-        "queued": queued, "dry_run": dry_run, "errors": errors or [], "note": note,
+        "queued": queued, "released": released, "dry_run": dry_run,
+        "errors": errors or [], "note": note,
         "preview": [], "campaigns": [],
     }
 
@@ -1248,8 +1250,9 @@ def push_pending(engine, campaign_id: str, *, dry_run: bool = True, limit: int =
     list cannot be read, nothing is pushed.
     """
     push = push or _push.push_leads
+    released = 0
     try:
-        release_held_openers(engine)
+        released = int(release_held_openers(engine) or 0)
     except Exception:  # noqa: BLE001
         logger.exception("[outbound-enrich] could not retry held openers")
     try:
@@ -1292,7 +1295,8 @@ def push_pending(engine, campaign_id: str, *, dry_run: bool = True, limit: int =
     except Exception:  # noqa: BLE001
         logger.exception("[outbound-enrich] suppression check failed")
         return _empty_push(
-            dry_run=dry_run, errors=["suppression list could not be read"],
+            dry_run=dry_run, released=released,
+            errors=["suppression list could not be read"],
             note="Suppression list could not be read; nothing pushed.",
         )
     if blocked and not dry_run:
@@ -1414,7 +1418,7 @@ def push_pending(engine, campaign_id: str, *, dry_run: bool = True, limit: int =
             bits.append(daily_note)
         return _empty_push(
             dry_run=dry_run, suppressed=len(blocked), excluded=excluded,
-            held=held + waiting,
+            held=held + waiting, released=released,
             queued=queued, note=" ".join(bits) or "Nothing to push.",
         )
 
@@ -1470,10 +1474,27 @@ def push_pending(engine, campaign_id: str, *, dry_run: bool = True, limit: int =
         "pending": sum(len(items) for items in groups.values()),
         "pushed": pushed, "created": created, "skipped": skipped,
         "suppressed": len(blocked), "excluded_recipes": excluded,
-        "held": held + waiting,
+        "held": held + waiting, "released": released,
         "queued": queued, "dry_run": stayed_dry, "errors": errors, "note": note,
         "preview": preview, "campaigns": campaigns,
     }
+
+
+def push_verified_contacts(
+    engine,
+    *,
+    dry_run: bool = True,
+    push: Optional[Callable[..., _push.PushOutcome]] = None,
+) -> dict[str, Any]:
+    """Release held openers and push contacts that are already verified.
+
+    Does not search Prospeo or Apollo and does not spend credits. The company
+    and credit caps skip new enrichment only. AGENT SDR ``daily_max_leads``,
+    suppression, departed contacts, role mailboxes, non-US contacts, and the
+    usual recipe exclusions still apply inside ``push_pending``.
+    """
+
+    return push_pending(engine, "", dry_run=dry_run, push=push)
 
 
 def enriched_since(engine, since_utc) -> dict[str, int]:

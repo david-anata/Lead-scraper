@@ -364,6 +364,64 @@ def test_abby_window_stores_progress_details(engine, enrich_on):
     assert details["source"] == "abby"
 
 
+def test_already_ran_window_still_pushes_verified_contacts(engine, enrich_on, monkeypatch):
+    import json
+
+    import outbound_enrich as oe
+    import outbound_instantly_push as push
+
+    noon = datetime(2026, 10, 22, 12, 10, tzinfo=DENVER)
+    window = job.enrich_via_abby_window(noon, recent_success=False)
+    _insert(
+        engine,
+        run_key=window,
+        status="succeeded",
+        started_at=noon,
+        lease_expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+    )
+    oe.ensure_tables(engine)
+    with engine.begin() as conn:
+        conn.execute(text(
+            """
+            INSERT INTO outbound_enriched_contacts (
+                email, domain, first_name, last_name, title, opener, brand,
+                category, recipe, tier, skip_reason
+            ) VALUES
+            ('ada@one.com', 'one.com', 'Ada', 'Lee', 'Founder', 'Held.',
+             'One', 'Apparel', 'amz_off', 'B', 'held:opener: no shopper-visible opener'),
+            ('ada@two.com', 'two.com', 'Ada', 'Lee', 'Founder', 'Held.',
+             'Two', 'Apparel', 'icp_baseline', 'B', 'held:opener: no shopper-visible opener')
+            """
+        ))
+    monkeypatch.setenv("OUTBOUND_PUSH_ENABLED", "true")
+    called = []
+
+    def run_job(**_kwargs):
+        called.append(1)
+        return {"ran": True, "pushed": 99, "reason": "should not enrich"}
+
+    def record(payload, campaign_id, dry_run=False, **_kwargs):
+        assert campaign_id == push.LIVE_CAMPAIGN_ID
+        assert dry_run is False
+        return push.PushOutcome(attempted=len(payload), created=len(payload), dry_run=False)
+
+    monkeypatch.setattr(push, "push_leads", record)
+    out = job.maybe_run_enrich_from_abby(now=noon, engine=engine, run_job=run_job)
+    assert called == []
+    assert out["ran"] is False
+    assert out["reason"] == "push only"
+    assert out["released"] == 2
+    assert out["pushed"] == 2
+    with engine.connect() as conn:
+        raw = conn.execute(text(
+            "SELECT details_json FROM scheduled_job_runs WHERE job_key = :job_key AND run_key = :run_key"
+        ), {"job_key": job._VIA_ABBY_JOB_KEY, "run_key": window}).scalar()
+    details = json.loads(raw)
+    assert details["pushed"] == 2
+    assert details["released"] == 2
+    assert details["push_only"] is True
+
+
 def test_abby_route_keeps_abby_result_when_enrich_returns(monkeypatch):
     monkeypatch.setenv("CRON_SECRET", "cron-secret-value")
 

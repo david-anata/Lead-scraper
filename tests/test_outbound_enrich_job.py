@@ -1,6 +1,6 @@
 """Daily contact-finding job: caps, switches, weekend, Slack summary."""
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -694,6 +694,167 @@ def test_off_unless_explicitly_on(engine, monkeypatch):
     monkeypatch.delenv("OUTBOUND_AUTO_ENRICH")
     out, posts = run(engine)
     assert not out["ran"] and posts == []
+
+
+def _hold_contacts(engine, count, *, recipe="amz_off", prefix="ada"):
+    oe.ensure_tables(engine)
+    base = datetime(2026, 10, 1, 0, 0, 0)
+    rows = []
+    for index in range(count):
+        stamp = (base + timedelta(seconds=index)).strftime("%Y-%m-%d %H:%M:%S")
+        rows.append({
+            "email": f"{prefix}{index}@brand{index}.com",
+            "domain": f"brand{index}.com",
+            "first_name": "Ada",
+            "last_name": "Lee",
+            "title": "Founder",
+            "opener": "Held.",
+            "brand": f"Brand{index}",
+            "category": "Apparel",
+            "recipe": recipe,
+            "tier": "B",
+            "skip_reason": "held:opener: no shopper-visible opener",
+            "created_at": stamp,
+        })
+    with engine.begin() as conn:
+        conn.execute(text(
+            """
+            INSERT INTO outbound_enriched_contacts (
+                email, domain, first_name, last_name, title, opener, brand,
+                category, recipe, tier, skip_reason, created_at
+            ) VALUES (
+                :email, :domain, :first_name, :last_name, :title, :opener, :brand,
+                :category, :recipe, :tier, :skip_reason, :created_at
+            )
+            """
+        ), rows)
+    return [row["email"] for row in rows]
+
+
+def _spend_credits(engine, credits, now):
+    oe.ensure_tables(engine)
+    with engine.begin() as conn:
+        conn.execute(text(
+            "INSERT INTO outbound_enriched "
+            "(domain, status, contacts_found, credits_used, reason, enriched_at) "
+            "VALUES ('spent.com', 'none', 0, :credits, 'already spent', :t)"
+        ), {"credits": credits, "t": job._start_of_day_utc(now)})
+
+
+def test_credit_cap_still_releases_and_pushes_verified_contacts(engine, monkeypatch):
+    """536 held contacts push up to daily_max_leads after the credit cap, with no new search."""
+    from sales_support_agent.services.job_lease import ensure_job_lease_schema
+
+    noon = datetime(2026, 10, 22, 12, 10, tzinfo=TZ)
+    ensure_job_lease_schema(engine)
+    monkeypatch.setenv("OUTBOUND_ENRICH_DAILY_CREDITS", "396")
+    _spend_credits(engine, 396, noon)
+    emails = _hold_contacts(engine, 536)
+    searches = []
+
+    def explode(*_args, **_kwargs):
+        searches.append(1)
+        raise AssertionError("new enrichment must not run when the credit cap is spent")
+
+    monkeypatch.setattr(oe, "run_enrichment", explode)
+    sent = []
+
+    def record(payload, campaign_id, dry_run=False, **_kwargs):
+        assert campaign_id == push.LIVE_CAMPAIGN_ID
+        assert dry_run is False
+        sent.extend(item["email"] for item in payload)
+        return push.PushOutcome(attempted=len(payload), created=len(payload), dry_run=False)
+
+    monkeypatch.setattr(push, "push_leads", record)
+    before = oe.enriched_since(engine, job._start_of_day_utc(noon))
+    out = job.maybe_run_enrich_from_abby(now=noon, engine=engine)
+    after = oe.enriched_since(engine, job._start_of_day_utc(noon))
+    assert searches == []
+    assert before["credits"] == 396
+    assert after["credits"] == 396
+    assert out["ran"] is False
+    assert out["reason"] == "daily cap reached"
+    assert out["released"] == 536
+    assert out["pushed"] == push.AGENT_SDR_DAILY_MAX_LEADS == 400
+    assert len(sent) == 400
+    assert set(sent) <= set(emails)
+    with engine.connect() as conn:
+        still_waiting = conn.execute(text(
+            "SELECT COUNT(*) FROM outbound_enriched_contacts WHERE pushed_at IS NULL"
+        )).scalar()
+        raw = conn.execute(text(
+            "SELECT details_json FROM scheduled_job_runs WHERE job_key = :job_key"
+        ), {"job_key": job._VIA_ABBY_JOB_KEY}).scalar()
+    assert still_waiting == 136
+    import json
+    details = json.loads(raw)
+    assert details["pushed"] == 400
+    assert details["released"] == 536
+    assert details["push_only"] is True
+    assert details["companies_tried"] == 0
+    again = job.maybe_run_enrich_from_abby(now=noon, engine=engine)
+    assert again["reason"] == "already ran this window"
+    assert again["pushed"] == 0
+    assert after["credits"] == oe.enriched_since(engine, job._start_of_day_utc(noon))["credits"]
+
+
+def test_company_cap_still_pushes_one_verified_contact(engine, monkeypatch):
+    monkeypatch.setenv("OUTBOUND_ENRICH_DAILY_COMPANIES", "0")
+    _hold_contacts(engine, 1, prefix="co")
+
+    def explode(*_args, **_kwargs):
+        raise AssertionError("company cap must not start a search")
+
+    monkeypatch.setattr(oe, "run_enrichment", explode)
+    out, _posts = run(engine, n=5, find=explode)
+    assert out["ran"] is False
+    assert out["reason"] == "daily cap reached"
+    assert out["released"] == 1
+    assert out["pushed"] == 1
+
+
+def test_push_only_keeps_redo_role_and_abby_out(engine, monkeypatch):
+    noon = datetime(2026, 10, 22, 12, 10, tzinfo=TZ)
+    monkeypatch.setenv("OUTBOUND_ENRICH_DAILY_CREDITS", "1")
+    _spend_credits(engine, 1, noon)
+    oe.ensure_tables(engine)
+    _hold_contacts(engine, 1, prefix="good")
+    with engine.begin() as conn:
+        conn.execute(text(
+            """
+            INSERT INTO outbound_enriched_contacts (
+                email, domain, first_name, last_name, title, opener, brand,
+                category, recipe, tier, skip_reason, created_at
+            ) VALUES
+            ('info@rolebox.com', 'rolebox.com', 'Ada', 'Lee', 'Founder', 'Held.',
+             'Rolebox', 'Apparel', 'amz_off', 'B', 'held:opener: no shopper-visible opener',
+             '2026-10-02 00:00:00'),
+            ('ada@redo.com', 'redo.com', 'Ada', 'Lee', 'Founder', 'Held.',
+             'Redo', 'Apparel', 'redo_partner', 'B', 'held:opener: no shopper-visible opener',
+             '2026-10-02 00:00:01'),
+            ('ada@abby.com', 'abby.com', 'Ada', 'Lee', 'Founder', 'Held.',
+             'Abby', 'Apparel', 'abby_reengage', 'B', 'held:opener: no shopper-visible opener',
+             '2026-10-02 00:00:02')
+            """
+        ))
+    sent = []
+
+    def record(payload, campaign_id, dry_run=False, **_kwargs):
+        sent.append((campaign_id, [item["email"] for item in payload]))
+        return push.PushOutcome(attempted=len(payload), created=len(payload), dry_run=False)
+
+    out, _posts = run(engine, n=3, now=noon, push=record, find=lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("no search")))
+    pushed = [email for _cid, emails in sent for email in emails]
+    assert out["reason"] == "daily cap reached"
+    assert pushed == ["good0@brand0.com"]
+    assert sent[0][0] == push.LIVE_CAMPAIGN_ID
+    with engine.connect() as conn:
+        reasons = dict(conn.execute(text(
+            "SELECT email, COALESCE(skip_reason, '') FROM outbound_enriched_contacts"
+        )).fetchall())
+    assert reasons["info@rolebox.com"].startswith("suppressed:role:")
+    assert reasons["ada@redo.com"].startswith("held:opener:")
+    assert reasons["ada@abby.com"].startswith("held:opener:")
 
 
 def test_missed_enrich_counts_the_abby_job_key(engine):
