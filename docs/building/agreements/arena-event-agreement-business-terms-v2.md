@@ -51,12 +51,14 @@ booking deposit is calculated from that discounted total. A discount applies
 only to this booking and sets no rate for any future one. Where no discount is
 shown, the amount reads zero and the subtotal equals the quote total.
 
-The current owner-approved commercial baseline, effective November 10, 2026,
-is a half day (up to 6 hours) at $1,500, a full day at $2,000, a full day plus
-a second-day half day at $3,000, and two full days at $3,500. There is no
-hourly rate. There is no security deposit and no upfront cleaning fee. Weekday
-business events are not priced from this card; the team puts that pricing
-together and can offer a tour.
+The current owner-approved commercial baseline, approved December 4, 2026 at
+8:35 PM Mountain Time, is $1,500 for an event night or a half day (up to 6
+hours) and $2,000 for a full day. Additional days are $2,000 per full day plus
+$1,500 per extra half day or event night. There is no security deposit and no
+upfront cleaning fee. Custom deals may vary. Late Saturday events that run
+past midnight are priced hourly and quoted by staff. Weekday business events
+are not priced from this card; the team puts that pricing together and can
+offer a tour.
 
 50% of the venue rental is due to book the date. The remaining 50% is due
 before the event. The 50% is calculated on venue rental, confirmed add-ons,
@@ -208,7 +210,8 @@ retained for seven years.
 
 This section is retained as the record of what counsel approved on 2026-07-31,
 not as a list of what is outstanding. The November 10, 2026 owner policy in
-sections 2 through 4 replaces the July non-refundable-deposit wording. Where
+sections 2 through 4 replaces the July non-refundable-deposit wording. The
+December 4, 2026 pricing replaces the November 10 bundled day rates. Where
 they differ, sections 2 through 4 control. The July approval covers:
 
 - non-refundable deposit, cancellation balances, transfers, and force majeure;

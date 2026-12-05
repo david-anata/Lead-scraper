@@ -98,14 +98,23 @@ class ArenaRatePlanSeedTests(unittest.TestCase):
                 row.commercial_terms_json["half_day_amount_cents"], 150_000
             )
             self.assertEqual(
+                row.commercial_terms_json["event_night_amount_cents"], 150_000
+            )
+            self.assertEqual(
                 row.commercial_terms_json["full_day_amount_cents"], 200_000
             )
-            self.assertEqual(
-                row.commercial_terms_json["full_plus_half_amount_cents"], 300_000
+            self.assertNotIn("full_plus_half_amount_cents", row.commercial_terms_json)
+            self.assertNotIn("two_full_days_amount_cents", row.commercial_terms_json)
+            self.assertIsNone(
+                row.commercial_terms_json["saturday_past_midnight"]["amount_cents"]
             )
             self.assertEqual(
-                row.commercial_terms_json["two_full_days_amount_cents"], 350_000
+                row.commercial_terms_json["saturday_past_midnight"]["pricing"],
+                "hourly",
             )
+            self.assertNotIn("3,000", row.public_price_display)
+            self.assertNotIn("3,500", row.public_price_display)
+            self.assertNotIn("hourly rate", row.public_price_display.lower())
             self.assertEqual(
                 row.commercial_terms_json["security_deposit"]["amount_cents"],
                 0,

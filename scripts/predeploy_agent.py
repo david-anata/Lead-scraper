@@ -112,7 +112,7 @@ def main() -> None:
         logger.info(
             "predeploy milestone=arena_event_policy result=%s note=%s",
             arena_policy_result,
-            "November 10 2026 day rates; no deposit; no upfront cleaning fee",
+            "December 4 2026 day rates; no deposit; Saturday past midnight quoted hourly by staff",
         )
         arena_tax_result = reconcile_approved_arena_tax(
             factory,

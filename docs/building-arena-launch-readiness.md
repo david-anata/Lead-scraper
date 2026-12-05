@@ -56,14 +56,17 @@ treated as rate-plan terms.
 Predeploy now creates one private Arena commercial draft only when the canonical
 Arena catalog exists and no rate plan of any state exists. It preserves every
 existing operator plan, then refreshes the named Arena commercial draft to the
-November 10, 2026 card. That card is half day $1,500, full day $2,000, full
-day plus a half day $3,000, and two full days $3,500. There is no hourly rate,
-no security deposit, and no upfront cleaning fee. 50% books the date and the
-rest is due before the event. Weekday business events are not auto-quoted.
-Parties stay on Saturday 8:00 AM to midnight or Sunday 8:00 AM to 10:00 PM,
-except New Year's Eve. Setup and teardown are inside the booked window.
-Extensions are quoted separately. Setup/reset tiers and the A/V and event-labor
-packages stay. Tax on the canonical draft is the 7.45% Lehi rate.
+December 4, 2026 card, approved at 8:35 PM Mountain Time. That card is an event
+night or half day (up to 6 hours) at $1,500 and a full day at $2,000. Additional
+days are $2,000 per full day plus $1,500 per extra half day or event night.
+There is no security deposit and no upfront cleaning fee. Custom deals may vary.
+Late Saturday events that run past midnight are priced hourly and quoted by
+staff. 50% books the date and the rest is due before the event. Weekday business
+events are not auto-quoted. Parties stay on Saturday 8:00 AM to midnight or
+Sunday 8:00 AM to 10:00 PM, except New Year's Eve. Setup and teardown are inside
+the booked window. Extensions are quoted separately. Setup/reset tiers and the
+A/V and event-labor packages stay. Tax on the canonical draft is the 7.45% Lehi
+rate.
 TidyCal's deposit, balance-deadline, and placeholder-payment-link conflicts
 remain blocking until provider remediation is recorded. The proposed effective
 date is visibly draft-only. Nothing is approved, published, sent, held,
