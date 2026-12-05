@@ -173,6 +173,10 @@ class AdminDashboardTests(unittest.TestCase):
         self.assertIn("Sync now", html)
         self.assertNotIn("Due today", html)
         self.assertIn("Show more tools and diagnostics", html)
+        self.assertIn("top: var(--agent-topbar-height, 126px);", html)
+        self.assertNotIn(".confidence-banner { top: 76px; }", html)
+        self.assertNotIn("top: 84px;", html)
+        self.assertIn("new ResizeObserver(updateTopbarHeight).observe(topbar)", html)
 
     def test_sales_deck_page_renders_deck_controls(self) -> None:
         session_factory = create_session_factory("sqlite:///:memory:")
