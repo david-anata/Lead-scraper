@@ -2,12 +2,14 @@
 
 1657 N State Street, Lehi.
 
-David Narayan approved this card on December 4, 2026 at 8:35 PM Mountain Time.
+David Narayan approved this card on December 4, 2026 at 8:35 PM Mountain Time,
+and confirmed two full days at 9:11 PM Mountain Time the same night.
 Use these words for venue rental. Do not invent a price.
 
 - An event night or a half day, up to 6 hours, is $1,500.
 - A full day is $2,000.
-- Additional days are $2,000 per full day plus $1,500 per extra half day or event night.
+- Two full days are $3,500. Say the line "Two full days" for that stay, and for a 24-hour length.
+- Each full day after those two is $2,000. Each extra half day or event night is $1,500.
 - There is no security deposit.
 - Custom deals may vary.
 - Late Saturday events that run past midnight are priced hourly and quoted by staff. Do not quote an hourly dollar amount.

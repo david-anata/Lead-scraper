@@ -1359,7 +1359,7 @@ def render_building_page(
     arena_rate_reconciliation_html = "" if arena_plan_ready else f"""
         <div class="alert alert--warning">
           <strong>Arena commercial evidence needs reconciliation.</strong>
-          <p>Owner-reconciled draft: 6,000 sq ft, capacity 200. Event night or half day (up to 6 hours) $1,500, full day $2,000. Additional days are $2,000 per full day plus $1,500 per extra half day or event night. No security deposit and no upfront cleaning fee. Custom deals may vary. Late Saturday events that run past midnight are priced hourly and quoted by staff. 50% books the date and the rest is due before the event. Weekday business events are not auto-quoted. Parties are weekends only: Saturday 8:00 AM to midnight, Sunday 8:00 AM to 10:00 PM, except New Year's Eve.</p>
+          <p>Owner-reconciled draft: 6,000 sq ft, capacity 200. Event night or half day (up to 6 hours) $1,500, full day $2,000. Two full days are $3,500. Each full day after those two is $2,000, and each extra half day or event night is $1,500. No security deposit and no upfront cleaning fee. Custom deals may vary. Late Saturday events that run past midnight are priced hourly and quoted by staff. 50% books the date and the rest is due before the event. Weekday business events are not auto-quoted. Parties are weekends only: Saturday 8:00 AM to midnight, Sunday 8:00 AM to 10:00 PM, except New Year's Eve.</p>
           <p>Correct any conflicting booking-page copy before approval.</p>
           <form class="form-grid" method="post" action="/admin/building/rate-plans/arena-commercial-baseline">
             <input type="hidden" name="_csrf_token" value="{_esc(csrf_token)}">

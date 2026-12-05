@@ -28,6 +28,7 @@ from sales_support_agent.services.building_event_policy import (
     HALF_DAY_CENTS,
     PUBLISHED_PRICE_COPY,
     SATURDAY_PAST_MIDNIGHT_MESSAGE,
+    TWO_FULL_DAYS_CENTS,
 )
 from sales_support_agent.services.building_launch_readiness import (
     ARENA_LAUNCH_DECISIONS,
@@ -40,10 +41,12 @@ ARENA_RATE_PLAN_NAME = "Arena owner-reconciled commercial draft"
 ARENA_CANCELLATION_POLICY = CANCELLATION_POLICY
 ARENA_PUBLIC_PRICE = "Event night or half day $1,500 · Full day $2,000"
 ARENA_POLICY_NOTE = (
-    "December 4, 2026 event policy, approved 8:35 PM Mountain Time. "
-    f"{PUBLISHED_PRICE_COPY} No upfront cleaning fee. 50% books the date and "
-    "the rest is due before the event. A cancellation within 7 days of "
-    "payment is refunded in full; after that the paid 50% is forfeited."
+    "December 4, 2026 event policy, approved 8:35 PM Mountain Time and "
+    "confirmed at 9:11 PM Mountain Time. "
+    f"{PUBLISHED_PRICE_COPY} Two full days are $3,500. No upfront cleaning "
+    "fee. 50% books the date and the rest is due before the event. A "
+    "cancellation within 7 days of payment is refunded in full; after that "
+    "the paid 50% is forfeited."
 )
 ARENA_TAX_EVIDENCE = (
     "Owner/accountant approval recorded 2026-07-30; Utah State Tax Commission "
@@ -133,14 +136,16 @@ def build_arena_commercial_draft(
             "half_day_amount_cents": HALF_DAY_CENTS,
             "event_night_amount_cents": EVENT_NIGHT_CENTS,
             "full_day_amount_cents": FULL_DAY_CENTS,
+            "two_full_days_amount_cents": TWO_FULL_DAYS_CENTS,
             "minimum_base_amount_cents": HALF_DAY_CENTS,
             "multi_day": {
-                "rule": "sum_of_full_days_and_half_days",
+                "rule": "two_full_days_then_day_rates",
+                "two_full_days_amount_cents": TWO_FULL_DAYS_CENTS,
                 "full_day_amount_cents": FULL_DAY_CENTS,
                 "half_day_or_event_night_amount_cents": HALF_DAY_CENTS,
                 "note": (
-                    "Each full day is $2,000. Each extra half day or event "
-                    "night is $1,500."
+                    "Two full days are $3,500. Each full day after those two "
+                    "is $2,000. Each extra half day or event night is $1,500."
                 ),
             },
             "custom_deals": "Custom deals may vary.",
@@ -413,6 +418,7 @@ def _policy_signature(plan: BuildingRatePlan) -> tuple[Any, ...]:
         int(terms.get("half_day_amount_cents") or 0),
         int(terms.get("event_night_amount_cents") or 0),
         int(terms.get("full_day_amount_cents") or 0),
+        int(terms.get("two_full_days_amount_cents") or 0),
         saturday_pricing,
         security_cents,
         str(plan.cancellation_policy or ""),

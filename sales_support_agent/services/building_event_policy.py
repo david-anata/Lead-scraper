@@ -5,10 +5,10 @@ David Narayan approved this card. The voice receptionist knowledge in
 the words a quote or auto-reply uses should come from here.
 
 An event night or a half day, up to 6 hours, is $1,500. A full day is $2,000.
-A longer stay adds those rates: $2,000 for each full day and $1,500 for each
-extra half day or event night. There is no security deposit. Custom deals may
-vary. A late Saturday event that runs past midnight is priced hourly and
-quoted by staff. No hourly dollar amount is published. Weekday business
+Two full days are $3,500. Each full day after those two is $2,000, and each
+extra half day or event night is $1,500. There is no security deposit. Custom
+deals may vary. A late Saturday event that runs past midnight is priced hourly
+and quoted by staff. No hourly dollar amount is published. Weekday business
 events are not auto-quoted. Large parties are weekends only, inside the
 posted hours, except New Year's Eve.
 """
@@ -29,17 +29,21 @@ MOUNTAIN = ZoneInfo("America/Denver")
 HALF_DAY_CENTS = 150_000
 EVENT_NIGHT_CENTS = 150_000
 FULL_DAY_CENTS = 200_000
+#: The first two full days are one stay. Later full days are not discounted.
+TWO_FULL_DAYS_CENTS = 350_000
 
 PUBLISHED_CARD_CENTS = {
     "half": HALF_DAY_CENTS,
     "event_night": EVENT_NIGHT_CENTS,
     "full": FULL_DAY_CENTS,
+    "two_full": TWO_FULL_DAYS_CENTS,
 }
 
 DAY_PORTION_LABELS = {
     "half": "Half day (up to 6 hours)",
     "event_night": "Event night (up to 6 hours)",
     "full": "Full day",
+    "two_full": "Two full days",
 }
 
 #: Representative hour counts. A real start and end uses calendar days.
@@ -49,10 +53,10 @@ HOUR_BUCKET_FULL_MAX = 12
 
 PUBLISHED_PRICE_COPY = (
     "$1,500 for an event night or a half day (up to 6 hours), and $2,000 for "
-    "a full day. Additional days are $2,000 per full day plus $1,500 per extra "
-    "half day or event night. There is no security deposit. Custom deals may "
-    "vary. Late Saturday events that run past midnight are priced hourly and "
-    "quoted by staff."
+    "a full day. After the first two full days, each further day is $2,000 "
+    "per full day, and an extra half day or event night is $1,500. There is "
+    "no security deposit. Custom deals may vary. Late Saturday events that "
+    "run past midnight are priced hourly and quoted by staff."
 )
 
 SATURDAY_PAST_MIDNIGHT_MESSAGE = (
@@ -60,11 +64,9 @@ SATURDAY_PAST_MIDNIGHT_MESSAGE = (
     "The team will quote that rate."
 )
 
-#: Older requests used these names for the retired bundle prices. They still
-#: price, as the sum of the current day rates, and they are not a published tier.
+#: A full day plus a half day is no longer its own discounted tier.
 _LEGACY_PORTIONS = {
     "full_plus_half": "f1+h1",
-    "two_full": "f2+h0",
 }
 
 #: The retired $175 hourly plan. A lead saved at exactly this rate is restated
@@ -153,6 +155,8 @@ def composition_of(portion: str | None) -> tuple[int, int, int] | None:
         return (0, 0, 1)
     if key == "full":
         return (1, 0, 0)
+    if key == "two_full":
+        return (2, 0, 0)
     if key is None:
         return None
     match = re.fullmatch(r"f(\d+)\+h(\d+)", key)
@@ -174,6 +178,8 @@ def composed_portion(full_days: int, half_days: int) -> str | None:
         return "half"
     if full_days == 1 and half_days == 0:
         return "full"
+    if full_days == 2 and half_days == 0:
+        return "two_full"
     if full_days == 0 and half_days == 0:
         return None
     return f"f{full_days}+h{half_days}"
@@ -221,12 +227,12 @@ def cents_for_portion(
     portion: str | None,
     terms: dict[str, Any] | None = None,
 ) -> int | None:
-    """Price one portion from the full-day and half-day rates.
+    """Price one portion from the published day rates.
 
-    Retired bundle amounts stored on a plan are ignored. A multi-day total is
-    the sum of that plan's full-day and half-day rates, or the published
-    rates when the plan does not set them. An event night uses its own stored
-    rate when one is set, and otherwise the half-day rate.
+    The first two full days are $3,500. Each full day after that is the
+    full-day rate, and each half day or event night is its own rate. A stored
+    plan may still carry the retired full-day-plus-half amount. That key is
+    not read. The two-full-day amount is read when the plan sets one.
     """
 
     counts = composition_of(portion)
@@ -237,6 +243,11 @@ def cents_for_portion(
     half = _positive_cents(stored.get("half_day_amount_cents"), HALF_DAY_CENTS)
     full = _positive_cents(stored.get("full_day_amount_cents"), FULL_DAY_CENTS)
     night = _positive_cents(stored.get("event_night_amount_cents"), half)
+    two_full = _positive_cents(
+        stored.get("two_full_days_amount_cents"), TWO_FULL_DAYS_CENTS
+    )
+    if full_days >= 2:
+        return two_full + (full_days - 2) * full + half_days * half + nights * night
     return full_days * full + half_days * half + nights * night
 
 
@@ -308,6 +319,8 @@ def quote_duration(
     counts = composition_of(portion)
     if counts == (1, 0, 0):
         portion = "full"
+    elif counts == (2, 0, 0):
+        portion = "two_full"
     elif counts == (0, 1, 0):
         portion = "half"
     elif counts == (0, 0, 1):

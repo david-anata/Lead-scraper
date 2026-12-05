@@ -541,7 +541,7 @@ class BuildingOperationsTests(unittest.TestCase):
             ("event_night", "event_night", 150000),
             ("full", "full", 200000),
             ("full_plus_half", "f1+h1", 350000),
-            ("two_full", "f2+h0", 400000),
+            ("two_full", "two_full", 350000),
         ):
             response = self.client.post(
                 "/api/public/building/event-estimates",
@@ -576,9 +576,22 @@ class BuildingOperationsTests(unittest.TestCase):
         )
         self.assertEqual(two_days.status_code, 200, two_days.text)
         two_day_estimate = two_days.json()["estimate"]
-        self.assertEqual(two_day_estimate["day_portion"], "f2+h0")
-        self.assertEqual(two_day_estimate["line_items"][0]["amount_cents"], 400000)
-        self.assertEqual(two_day_estimate["line_items"][0]["name"], "2 full days")
+        self.assertEqual(two_day_estimate["day_portion"], "two_full")
+        self.assertEqual(two_day_estimate["line_items"][0]["amount_cents"], 350000)
+        self.assertEqual(two_day_estimate["line_items"][0]["name"], "Two full days")
+        three_days = self.client.post(
+            "/api/public/building/event-estimates",
+            json={
+                "offering_id": "arena-events",
+                "units": 36,
+                "attendance": 40,
+                "addons": [],
+            },
+        )
+        self.assertEqual(three_days.status_code, 200, three_days.text)
+        three = three_days.json()["estimate"]
+        self.assertEqual(three["day_portion"], "f3+h0")
+        self.assertEqual(three["line_items"][0]["amount_cents"], 550000)
 
         late_saturday = self.client.post(
             "/api/public/building/event-estimates",

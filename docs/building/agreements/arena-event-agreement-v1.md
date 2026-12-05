@@ -47,8 +47,9 @@ Where a discount is shown, the total above is already net of it. A discount
 applies to this booking only and sets no rate for any future booking.
 
 Published venue rental is $1,500 for an event night or a half day (up to 6
-hours), and $2,000 for a full day. Additional days are $2,000 per full day
-plus $1,500 per extra half day or event night. There is no security deposit.
+hours), and $2,000 for a full day. After the first two full days, each further
+day is $2,000 per full day plus $1,500 per extra half day or event night.
+There is no security deposit.
 Custom deals may vary. Late Saturday events that run past midnight are priced
 hourly and quoted by staff. Weekday business events are not priced from this
 card. The team puts that pricing together.

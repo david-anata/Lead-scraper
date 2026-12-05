@@ -104,7 +104,9 @@ class ArenaRatePlanSeedTests(unittest.TestCase):
                 row.commercial_terms_json["full_day_amount_cents"], 200_000
             )
             self.assertNotIn("full_plus_half_amount_cents", row.commercial_terms_json)
-            self.assertNotIn("two_full_days_amount_cents", row.commercial_terms_json)
+            self.assertEqual(
+                row.commercial_terms_json["two_full_days_amount_cents"], 350_000
+            )
             self.assertIsNone(
                 row.commercial_terms_json["saturday_past_midnight"]["amount_cents"]
             )
