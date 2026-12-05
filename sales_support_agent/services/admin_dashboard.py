@@ -2129,8 +2129,8 @@ def render_dashboard_page(data: DashboardData, *, user: dict | None = None) -> s
       }}
       .confidence-banner {{
         position: sticky;
-        /* Keep the notice below the two-row authenticated navigation. */
-        top: 126px;
+        /* Follow the full visible navigation, including responsive changes. */
+        top: var(--agent-topbar-height, 126px);
         z-index: 30;
         display: flex;
         justify-content: space-between;
@@ -2140,15 +2140,16 @@ def render_dashboard_page(data: DashboardData, *, user: dict | None = None) -> s
         border-radius: 18px;
         border: 2px solid rgba(133, 187, 218, 0.34);
         margin-bottom: 18px;
-        background: rgba(133, 187, 218, 0.22);
+        background-color: var(--white);
+        background-image: linear-gradient(rgba(133, 187, 218, 0.22), rgba(133, 187, 218, 0.22));
         box-shadow: 0 16px 28px rgba(43, 54, 68, 0.10);
       }}
       .confidence-banner.stale {{
-        background: rgba(191, 168, 137, 0.26);
+        background-image: linear-gradient(rgba(191, 168, 137, 0.26), rgba(191, 168, 137, 0.26));
         border-color: rgba(191, 168, 137, 0.55);
       }}
       .confidence-banner.failed {{
-        background: rgba(139, 76, 66, 0.22);
+        background-image: linear-gradient(rgba(139, 76, 66, 0.22), rgba(139, 76, 66, 0.22));
         border-color: rgba(139, 76, 66, 0.48);
       }}
       .confidence-copy {{
@@ -3453,9 +3454,6 @@ def render_dashboard_page(data: DashboardData, *, user: dict | None = None) -> s
         .meta-card h2 {{
           font-size: 24px;
         }}
-      }}
-      @media (max-width: 760px) {{
-        .confidence-banner {{ top: 76px; }}
       }}
     </style>
   </head>
@@ -7122,8 +7120,8 @@ def render_executive_page(data: ExecutiveData, *, user: dict | None = None) -> s
       }}
       .confidence-banner {{
         position: sticky;
-        /* Keep the notice below the two-row authenticated navigation. */
-        top: 126px;
+        /* Follow the full visible navigation, including responsive changes. */
+        top: var(--agent-topbar-height, 126px);
         z-index: 30;
         display: flex;
         justify-content: space-between;
@@ -7133,15 +7131,16 @@ def render_executive_page(data: ExecutiveData, *, user: dict | None = None) -> s
         border-radius: 18px;
         border: 2px solid rgba(133, 187, 218, 0.34);
         margin-bottom: 18px;
-        background: rgba(133, 187, 218, 0.22);
+        background-color: var(--white);
+        background-image: linear-gradient(rgba(133, 187, 218, 0.22), rgba(133, 187, 218, 0.22));
         box-shadow: 0 16px 28px rgba(43, 54, 68, 0.10);
       }}
       .confidence-banner.stale {{
-        background: rgba(191, 168, 137, 0.26);
+        background-image: linear-gradient(rgba(191, 168, 137, 0.26), rgba(191, 168, 137, 0.26));
         border-color: rgba(191, 168, 137, 0.55);
       }}
       .confidence-banner.failed {{
-        background: rgba(139, 76, 66, 0.22);
+        background-image: linear-gradient(rgba(139, 76, 66, 0.22), rgba(139, 76, 66, 0.22));
         border-color: rgba(139, 76, 66, 0.48);
       }}
       .confidence-copy {{
@@ -7482,7 +7481,6 @@ def render_executive_page(data: ExecutiveData, *, user: dict | None = None) -> s
         }}
       }}
       @media (max-width: 860px) {{
-        .confidence-banner {{ top: 76px; }}
         .shell {{
           padding: 24px 14px 56px;
         }}

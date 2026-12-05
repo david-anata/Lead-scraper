@@ -163,7 +163,8 @@ def render_agent_nav_css() -> str:
         transition: transform 120ms ease;
       }
       .agent-skip-link:focus { transform: translateY(0); }
-      #agent-main-content { scroll-margin-top: 126px; }
+      :root { --agent-topbar-height: 126px; }
+      #agent-main-content { scroll-margin-top: var(--agent-topbar-height); }
       .topbar {
         padding: 0;
         border-bottom: 1px solid rgba(43, 54, 68, 0.10);
@@ -525,7 +526,7 @@ def render_agent_nav_css() -> str:
         }
       }
       @media (max-width: 760px) {
-        #agent-main-content { scroll-margin-top: 72px; }
+        :root { --agent-topbar-height: 72px; }
         .topbar-inner {
           min-height: 64px;
           grid-template-columns: auto minmax(0, 1fr) auto;
@@ -795,6 +796,23 @@ def render_agent_nav(active: str = "", *, website_ops_section: str = "", sales_s
         {active_section_row}
       </div>
     </header>
+    <script>
+      (() => {{
+        const topbar = document.querySelector('.topbar');
+        if (!topbar) return;
+        const updateTopbarHeight = () => {{
+          document.documentElement.style.setProperty(
+            '--agent-topbar-height', `${{topbar.getBoundingClientRect().height}}px`
+          );
+        }};
+        updateTopbarHeight();
+        if (typeof ResizeObserver !== 'undefined') {{
+          new ResizeObserver(updateTopbarHeight).observe(topbar);
+        }} else {{
+          window.addEventListener('resize', updateTopbarHeight, {{ passive: true }});
+        }}
+      }})();
+    </script>
     {content_target}
     <script src="/static/admin-interactions.js?v=3" defer></script>
     """
