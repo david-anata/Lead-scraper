@@ -542,6 +542,9 @@ async def finance_register_action(
     amount: str = Form(""),
     due_date: str = Form(""),
     note: str = Form(""),
+    payee: str = Form(""),
+    pay_url: str = Form(""),
+    cadence: str = Form(""),
     account: str = Form("all"),
     show: str = Form("all"),
 ):
@@ -560,16 +563,36 @@ async def finance_register_action(
         cents = int((Decimal(text) * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
         return -cents if negative else cents
 
+    plan_actions = {"add", "suggest_add", "suggest_dismiss", "plan_once", "plan_repeat"}
     try:
         cents = signed_cents(amount) if str(amount or "").strip() else None
-        previous = await asyncio.to_thread(
-            apply_register_action,
-            event_id,
-            action=action,
-            amount_cents=cents,
-            due_date=due_date,
-            note=note,
-        )
+        if action in {"add", "suggest_add"} and cents is not None and cents > 0:
+            cents = -cents
+        if action in plan_actions:
+            from sales_support_agent.services.cashflow.register_plan import apply_plan_action
+
+            await asyncio.to_thread(
+                apply_plan_action,
+                event_id,
+                action=action,
+                payee=payee,
+                amount_cents=cents,
+                due_date=due_date,
+                pay_url=pay_url,
+                cadence=cadence,
+                note=note,
+            )
+            previous = None
+        else:
+            previous = await asyncio.to_thread(
+                apply_register_action,
+                event_id,
+                action=action,
+                amount_cents=cents,
+                due_date=due_date,
+                note=note,
+                pay_url=pay_url if action == "edit" else None,
+            )
     except (RegisterActionError, Exception) as exc:
         if isinstance(exc, RegisterActionError):
             return _register_return(account, show, exc.detail)
@@ -580,8 +603,14 @@ async def finance_register_action(
         "skipped": "Skipped.",
         "edit": "Updated.",
         "note": "Note saved.",
+        "add": "Added to the plan.",
+        "suggest_add": "Added to the plan.",
+        "suggest_dismiss": "Dismissed.",
+        "plan_once": "Added to the plan.",
+        "plan_repeat": "Added as a repeating bill.",
     }
-    return _register_return(account, show, labels.get(action, "Saved."), _signed_undo(request, previous))
+    undo = "" if previous is None else _signed_undo(request, previous)
+    return _register_return(account, show, labels.get(action, "Saved."), undo)
 
 
 @router.post("/register-undo", dependencies=[Depends(require_finance_write_security)])

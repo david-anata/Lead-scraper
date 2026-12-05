@@ -328,6 +328,152 @@ def test_register_action_changes_a_planned_row_and_refuses_a_bank_row(books) -> 
         apply_register_action("bank-locked", action="paid")
 
 
+def test_upsert_keeps_the_item_when_register_columns_are_missing(monkeypatch) -> None:
+    engine = create_engine(
+        "sqlite://",
+        future=True,
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    with engine.begin() as connection:
+        connection.execute(text("""
+            CREATE TABLE cash_events (
+                id TEXT PRIMARY KEY,
+                source VARCHAR(32) NOT NULL DEFAULT 'manual',
+                source_id VARCHAR(255) NOT NULL DEFAULT '',
+                record_kind VARCHAR(16) NOT NULL DEFAULT 'obligation',
+                event_type VARCHAR(16) NOT NULL DEFAULT 'outflow',
+                category VARCHAR(64) NOT NULL DEFAULT '',
+                subcategory VARCHAR(64) NOT NULL DEFAULT '',
+                description TEXT NOT NULL DEFAULT '',
+                name VARCHAR(255) NOT NULL DEFAULT '',
+                vendor_or_customer VARCHAR(255) NOT NULL DEFAULT '',
+                amount_cents INTEGER NOT NULL DEFAULT 0,
+                due_date TEXT,
+                effective_date TEXT,
+                status VARCHAR(32) NOT NULL DEFAULT 'planned',
+                confidence VARCHAR(16) NOT NULL DEFAULT 'estimated',
+                source_status VARCHAR(32) NOT NULL DEFAULT '',
+                source_open_amount_cents INTEGER,
+                source_updated_at TEXT,
+                pay_priority VARCHAR(16) NOT NULL DEFAULT 'review',
+                minimum_payment_cents INTEGER,
+                flexibility VARCHAR(16) NOT NULL DEFAULT 'unknown',
+                account_balance_cents INTEGER,
+                bank_transaction_type VARCHAR(32) NOT NULL DEFAULT '',
+                bank_reference VARCHAR(128) NOT NULL DEFAULT '',
+                match_status VARCHAR(32) NOT NULL DEFAULT '',
+                matched_to_id TEXT,
+                match_candidates_json TEXT,
+                notes TEXT NOT NULL DEFAULT '',
+                recurring_rule VARCHAR(64) NOT NULL DEFAULT '',
+                clickup_task_id VARCHAR(64) NOT NULL DEFAULT '',
+                friendly_name VARCHAR(255),
+                created_at TEXT,
+                updated_at TEXT
+            )
+        """))
+        connection.execute(text("""
+            CREATE TABLE finance_action_audit (
+                id TEXT PRIMARY KEY,
+                scope_key VARCHAR(255) NOT NULL DEFAULT 'default',
+                action_type VARCHAR(64) NOT NULL DEFAULT '',
+                entity_type VARCHAR(64) NOT NULL DEFAULT '',
+                entity_id VARCHAR(255) NOT NULL DEFAULT '',
+                actor VARCHAR(255) NOT NULL DEFAULT 'system',
+                idempotency_key VARCHAR(128),
+                evidence_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT
+            )
+        """))
+    monkeypatch.setattr(database, "engine", engine)
+    from sales_support_agent.services.cashflow.planned_items import upsert_planned_item
+
+    payload = _item(
+        account_key="MACU",
+        counterparty_account_key="CITI",
+        certainty="certain",
+        pay_url="https://pay.example/bill",
+    )
+    created = upsert_planned_item("finbot:missing-columns", payload)
+    assert created["result"] == "created"
+    assert created["account_key"] == "MACU"
+    assert created["counterparty_account_key"] == "CITI"
+    assert created["certainty"] == "certain"
+    assert created["pay_url"] == "https://pay.example/bill"
+    with engine.connect() as connection:
+        columns = {row[1] for row in connection.execute(text("PRAGMA table_info(cash_events)"))}
+        notes = connection.execute(text("SELECT notes FROM cash_events")).scalar_one()
+    assert "account_key" not in columns
+    assert "certainty" not in columns
+    stored = json.loads(notes)
+    assert stored["account_key"] == "MACU"
+    assert stored["counterparty_account_key"] == "CITI"
+    assert stored["certainty"] == "certain"
+    assert stored["pay_url"] == "https://pay.example/bill"
+    updated = upsert_planned_item("finbot:missing-columns", {**payload, "amount_cents": -5000})
+    assert updated["result"] == "updated"
+    assert updated["amount_cents"] == -5000
+    assert updated["account_key"] == "MACU"
+    assert updated["pay_url"] == "https://pay.example/bill"
+
+
+def test_pay_link_is_kept_in_notes_and_a_bank_row_is_not_edited(books) -> None:
+    import json
+
+    from sales_support_agent.services.cashflow.register_plan import apply_plan_action
+
+    saved = _client().put(
+        "/api/internal/finance/planned-items/finbot:pay-link",
+        json=_item(payee="Render", pay_url="https://render.com/billing"),
+        headers={"X-Internal-Api-Key": KEY},
+    )
+    assert saved.status_code == 200
+    body = saved.json()
+    assert body["pay_url"] == "https://render.com/billing"
+    with books.connect() as connection:
+        notes = connection.execute(
+            text("SELECT notes FROM cash_events WHERE id = :id"),
+            {"id": body["id"]},
+        ).scalar_one()
+    assert json.loads(notes)["pay_url"] == "https://render.com/billing"
+    now = datetime.now(timezone.utc)
+    with books.begin() as connection:
+        insert_cash_event(
+            connection,
+            id="bank-unplanned",
+            source="plaid",
+            source_id="bank-unplanned",
+            record_kind="transaction",
+            event_type="outflow",
+            category="software",
+            name="New software",
+            amount_cents=4200,
+            due_date="2026-12-01",
+            status="posted",
+            confidence="confirmed",
+            account_key="MACU",
+            created_at=now,
+            updated_at=now,
+        )
+    created = apply_plan_action("bank-unplanned", action="plan_once")
+    with books.connect() as connection:
+        bank = connection.execute(
+            text("SELECT status, source, matched_to_id FROM cash_events WHERE id = 'bank-unplanned'")
+        ).one()
+        planned = connection.execute(
+            text("SELECT source, status, amount_cents, notes FROM cash_events WHERE id = :id"),
+            {"id": created},
+        ).one()
+    assert bank.status == "posted"
+    assert bank.source == "plaid"
+    assert not bank.matched_to_id
+    assert planned.source == "finbot"
+    assert planned.status == "planned"
+    assert planned.amount_cents == 4200
+    assert "2026-12-01" in planned.notes
+
+
 def test_posted_match_links_same_account_direction_and_close_amount() -> None:
     planned = {
         "certainty": "certain",

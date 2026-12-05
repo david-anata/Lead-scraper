@@ -47,6 +47,7 @@ def apply_register_action(
     due_date: Optional[str] = None,
     note: Optional[str] = None,
     status: Optional[str] = None,
+    pay_url: Optional[str] = None,
 ) -> dict[str, str]:
     """Apply one list action and return the previous values for undo."""
     from sales_support_agent.models.database import get_engine
@@ -55,20 +56,24 @@ def apply_register_action(
     if action not in {"paid", "skipped", "edit", "note", "undo"}:
         raise RegisterActionError("That action is not available.")
     with get_engine().begin() as connection:
+        from sales_support_agent.models.database import (
+            cash_event_columns,
+            overlay_stashed_cash_fields,
+            select_existing_cash_columns,
+        )
+
+        columns = select_existing_cash_columns(connection, [
+            "id", "source", "record_kind", "status", "amount_cents", "event_type",
+            "due_date", "finbot_note", "notes",
+        ])
         found = connection.execute(
-            text(
-                """
-                SELECT id, source, record_kind, status, amount_cents, event_type,
-                       due_date, finbot_note
-                FROM cash_events
-                WHERE id = :id
-                """
-            ),
+            text(f"SELECT {', '.join(columns)} FROM cash_events WHERE id = :id"),
             {"id": event_id},
         ).fetchone()
         if found is None:
             raise RegisterActionError("That row is no longer on the list.")
-        row = dict(found._mapping)
+        row = overlay_stashed_cash_fields(dict(found._mapping))
+        present = cash_event_columns(connection)
         source = str(row.get("source") or "")
         if source not in EDITABLE_SOURCES or str(row.get("record_kind") or "") == "transaction":
             raise RegisterActionError("Posted bank rows cannot be changed from this list.")
@@ -80,8 +85,16 @@ def apply_register_action(
         elif action == "skipped":
             sets.append("status = 'cancelled'")
         elif action == "note":
-            sets.extend(["finbot_note = :note", "notes = :note"])
-            params["note"] = str(note or "")[:2000]
+            human = str(note or "")[:2000]
+            params["note"] = human
+            if "finbot_note" in present:
+                sets.append("finbot_note = :note")
+                sets.append("notes = :note")
+            else:
+                from sales_support_agent.models.database import merge_stashed_cash_fields
+
+                params["note"] = merge_stashed_cash_fields(row.get("notes"), {"finbot_note": human})
+                sets.append("notes = :note")
         elif action in {"edit", "undo"}:
             if amount_cents is None or not due_date:
                 raise RegisterActionError("Amount and date are both required.")
@@ -104,7 +117,10 @@ def apply_register_action(
                 restored = str(status or "planned")
                 if restored not in {"planned", "pending", "paid", "cancelled"}:
                     restored = "planned"
-                sets.extend(["status = :status", "finbot_note = :note", "notes = :note"])
+                sets.append("status = :status")
+                if "finbot_note" in present:
+                    sets.append("finbot_note = :note")
+                sets.append("notes = :note")
                 params["status"] = restored
                 params["note"] = str(note or "")[:2000]
         connection.execute(
@@ -117,4 +133,8 @@ def apply_register_action(
             ),
             params,
         )
+        if action == "edit" and pay_url is not None:
+            from sales_support_agent.services.cashflow.register_plan import _save_link
+
+            _save_link(connection, event_id, str(pay_url or "").strip(), None)
     return previous

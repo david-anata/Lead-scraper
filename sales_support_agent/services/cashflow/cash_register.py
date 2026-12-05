@@ -19,6 +19,12 @@ from sales_support_agent.services.cashflow.account_keys import (
     normalize_account_key,
 )
 from sales_support_agent.services.cashflow.business_time import FINANCE_TIMEZONE, operator_today
+from sales_support_agent.services.cashflow.register_plan import (
+    last_week_unmatched,
+    read_note_text,
+    read_pay_url,
+    suggest_repeating_bills,
+)
 from sales_support_agent.services.cashflow.register_match import (
     LATE_GRACE_DAYS,
     display_category,
@@ -152,6 +158,9 @@ def _is_bank(row: Mapping[str, Any]) -> bool:
 
 
 def _prepare(row: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+    from sales_support_agent.models.database import overlay_stashed_cash_fields
+
+    row = overlay_stashed_cash_fields(row)
     if row.get("archived_at"):
         return None
     status = str(row.get("status") or "").lower()
@@ -202,8 +211,8 @@ def _prepare(row: Mapping[str, Any]) -> Optional[dict[str, Any]]:
         "name": name,
         "description": description,
         "source": str(row.get("source") or ""),
-        "note": str(row.get("finbot_note") or row.get("notes") or "").strip() if not str(row.get("notes") or "").startswith("{") else str(row.get("finbot_note") or "").strip(),
-        "pay_url": str(row.get("pay_url") or ""),
+        "note": read_note_text(row),
+        "pay_url": read_pay_url(row),
         "account_key": account_key,
         "counterparty": counterparty,
         "account_label": account_label(account_key or None, counterparty=counterparty or None),
@@ -253,6 +262,10 @@ def build_cash_register(
     loading: bool = False,
     generated_at: Optional[datetime] = None,
     plaid_accounts: Optional[Sequence[Mapping[str, Any]]] = None,
+    history_rows: Optional[Sequence[Mapping[str, Any]]] = None,
+    open_plans: Optional[Sequence[Mapping[str, Any]]] = None,
+    dismissed: Optional[set[str]] = None,
+    acknowledged: Optional[set[str]] = None,
 ) -> dict[str, Any]:
     """Union posted and planned rows into the Today register."""
     today = as_of or operator_today()
@@ -274,14 +287,31 @@ def build_cash_register(
         item["account_key"] = infer_account_key(row, plaid_accounts=account_index) or item["account_key"]
         item["account_label"] = account_label(item["account_key"] or None, counterparty=item["counterparty"] or None)
         item["manual"] = item["account_key"] in MANUAL_ACCOUNT_KEYS
-        if not item["pay_url"]:
-            notes = row.get("notes")
-            if isinstance(notes, dict):
-                item["pay_url"] = str(notes.get("pay_url") or "")
         prepared.append(item)
 
     posted_rows = [item for item in prepared if item["slice"] == "posted"]
     posted_ids = {item["id"] for item in posted_rows if item["id"]}
+    matched_posted_ids = {
+        item["matched_to_id"] for item in prepared if item["slice"] == "planned" and item.get("matched_to_id")
+    }
+    for item in prepared:
+        if item["slice"] != "planned":
+            continue
+        twin = matching_posted_row(item, posted_rows)
+        if twin is not None and twin.get("id"):
+            matched_posted_ids.add(str(twin["id"]))
+    acknowledged_ids = set(acknowledged or [])
+    suggestions = suggest_repeating_bills(
+        history_rows or [],
+        list(open_plans or []) + [item for item in prepared if item["slice"] == "planned"],
+        as_of=today,
+        dismissed=set(dismissed or []),
+    )
+    last_week = last_week_unmatched(
+        [item for item in prepared if item["slice"] == "planned"],
+        posted_rows,
+        as_of=today,
+    )
     visible: list[dict[str, Any]] = []
     for item in prepared:
         if item["slice"] != "planned":
@@ -414,6 +444,13 @@ def build_cash_register(
             "is_transfer": bool(item["is_transfer"]),
             "is_maybe": bool(item["is_maybe"]),
             "editable": editable,
+            "offer_plan": (
+                item["slice"] == "posted"
+                and int(item["signed_cents"]) < 0
+                and not item["is_transfer"]
+                and item["id"] not in matched_posted_ids
+                and item["id"] not in acknowledged_ids
+            ),
             "pay_url": item.get("pay_url") or "",
             "source": item["source"],
         }
@@ -483,6 +520,9 @@ def build_cash_register(
         "empty_because": empty_because,
         "row_count": sum(1 for row in assembled if row["kind"] == "item"),
         "rows": assembled,
+        "suggestions": suggestions,
+        "last_week": last_week,
+        "last_week_open": today.weekday() == 0,
     }
 
 
@@ -512,13 +552,19 @@ def load_cash_register(
             WHERE COALESCE(due_date, effective_date) >= :window_start
               AND COALESCE(due_date, effective_date) < :window_end
         """
+        from sales_support_agent.models.database import select_existing_cash_columns
+
+        with get_engine().connect() as connection:
+            register_columns = select_existing_cash_columns(connection, [
+                "id", "source", "source_id", "record_kind", "event_type", "category",
+                "name", "description", "vendor_or_customer", "amount_cents",
+                "due_date", "effective_date", "status", "confidence", "notes",
+                "account_balance_cents", "matched_to_id", "match_status",
+                "source_status", "archived_at", "account_key",
+                "counterparty_account_key", "certainty", "origin", "finbot_note", "pay_url",
+            ])
         full_sql = f"""
-            SELECT id, source, source_id, record_kind, event_type, category,
-                   name, description, vendor_or_customer, amount_cents,
-                   due_date, effective_date, status, confidence, notes,
-                   account_balance_cents, matched_to_id, match_status,
-                   source_status, archived_at, account_key,
-                   counterparty_account_key, certainty, origin, finbot_note
+            SELECT {", ".join(register_columns)}
             FROM cash_events
             {where}
         """
@@ -585,9 +631,16 @@ def load_cash_register(
                 resolved_opening = None
         available = bool(resolved_available)
         stale = _is_stale(resolved_as_of, today) if available else True
+        from sales_support_agent.services.cashflow.register_plan import load_plan_context
+
+        context = load_plan_context(today)
         return build_cash_register(
             [dict(row._mapping) for row in fetched],
             as_of=today,
+            history_rows=context["history"],
+            open_plans=context["open_plans"],
+            dismissed=context["dismissed"],
+            acknowledged=context["acknowledged"],
             opening_cents=int(resolved_opening) if available and resolved_opening is not None else None,
             account=account,
             show=show,
@@ -832,11 +885,119 @@ def render_cash_register_page(register: Mapping[str, Any], *, flash: str = "") -
         <p class="cash-register-range">{range_note}</p>
       </form>
       {empty_html}
+      {_render_suggestions(register)}
+      {_render_last_week(register)}
+      {_render_add_bill(register)}
       {table}
       {_undo_toast(register)}
     </div>
     """
     return _page_shell("Finances", "today", body, flash=flash)
+
+
+def _hidden_fields(register: Mapping[str, Any]) -> str:
+    csrf = html.escape(str(register.get("csrf_token") or ""), quote=True)
+    account = html.escape(str(register.get("account") or "all"), quote=True)
+    show = html.escape(str(register.get("show") or "all"), quote=True)
+    return (
+        f'<input type="hidden" name="_csrf_token" value="{csrf}">'
+        f'<input type="hidden" name="account" value="{account}">'
+        f'<input type="hidden" name="show" value="{show}">'
+    )
+
+
+def _render_suggestions(register: Mapping[str, Any]) -> str:
+    suggestions = list(register.get("suggestions") or [])
+    if not suggestions:
+        return ""
+    hidden = _hidden_fields(register)
+    items = []
+    for row in suggestions:
+        key = html.escape(str(row.get("key") or ""), quote=True)
+        name = html.escape(str(row.get("name") or ""))
+        cadence = html.escape(str(row.get("cadence") or ""))
+        amount = html.escape(format_plain_cents(int(row.get("amount_cents") or 0)))
+        when = html.escape(str(row.get("next_date") or ""), quote=True)
+        items.append(
+            "<li>"
+            f"<span>{name} · about {amount} · {cadence} · next {html.escape(str(row.get('next_date') or ''))}</span>"
+            f'<form method="post" action="/admin/finances/register/{key}">{hidden}'
+            '<input type="hidden" name="action" value="suggest_add">'
+            f'<input type="hidden" name="payee" value="{html.escape(str(row.get("name") or ""), quote=True)}">'
+            f'<input type="hidden" name="amount" value="-{int(row.get("amount_cents") or 0) / 100:.2f}">'
+            f'<input type="hidden" name="due_date" value="{when}">'
+            f'<input type="hidden" name="cadence" value="{html.escape(str(row.get("cadence") or ""), quote=True)}">'
+            '<button type="submit">Add to plan</button></form>'
+            f'<form method="post" action="/admin/finances/register/{key}">{hidden}'
+            '<input type="hidden" name="action" value="suggest_dismiss">'
+            '<button type="submit">Dismiss</button></form>'
+            "</li>"
+        )
+    return (
+        '<section class="cash-register-panel" aria-label="Suggested repeating bills">'
+        "<h2>Suggested repeating bills</h2>"
+        "<p>From the last six months of MACU checking. Nothing is added until you choose.</p>"
+        f"<ul>{''.join(items)}</ul></section>"
+    )
+
+
+def _render_last_week(register: Mapping[str, Any]) -> str:
+    rows = list(register.get("last_week") or [])
+    opened = " open" if register.get("last_week_open") else ""
+    if rows:
+        body = "".join(
+            "<li>"
+            f"{html.escape(str(row.get('name') or ''))} · {html.escape(str(row.get('date') or ''))}"
+            f" · {html.escape(str(row.get('reason') or ''))}"
+            "</li>"
+            for row in rows
+        )
+        body = f"<ul>{body}</ul>"
+    else:
+        body = "<p>Nothing from last week is still unmatched.</p>"
+    return (
+        f'<details class="cash-register-panel" id="cash-register-last-week"{opened}>'
+        "<summary>Last week</summary>"
+        "<p>Planned items from last week that never matched a bank charge.</p>"
+        f"{body}</details>"
+    )
+
+
+def _render_add_bill(register: Mapping[str, Any]) -> str:
+    hidden = _hidden_fields(register)
+    today = html.escape(str(register.get("as_of") or ""), quote=True)
+    return f"""
+      <details class="cash-register-panel">
+        <summary>Add a bill</summary>
+        <form method="post" action="/admin/finances/register/new" class="cash-register-add">
+          {hidden}
+          <input type="hidden" name="action" value="add">
+          <label>Payee <input name="payee" required maxlength="255"></label>
+          <label>Amount <input name="amount" inputmode="decimal" required placeholder="29.00"></label>
+          <label>Date <input type="date" name="due_date" value="{today}" required></label>
+          <label>Pay link (optional) <input name="pay_url" type="url" placeholder="https://"></label>
+          <button class="btn btn-secondary" type="submit">Add to plan</button>
+        </form>
+      </details>
+    """
+
+
+def _plan_offer(row: Mapping[str, Any], register: Mapping[str, Any]) -> str:
+    if not row.get("offer_plan"):
+        return ""
+    hidden = _hidden_fields(register)
+    event_id = html.escape(str(row.get("id") or ""), quote=True)
+    action = f"/admin/finances/register/{event_id}"
+    return (
+        '<div class="cash-register-plan-offer">'
+        f'<form method="post" action="{action}">{hidden}'
+        '<input type="hidden" name="action" value="plan_once">'
+        '<button type="submit">Add to plan</button></form>'
+        f'<form method="post" action="{action}">{hidden}'
+        '<input type="hidden" name="action" value="plan_repeat">'
+        '<button type="submit">Add as repeating</button></form>'
+        "</div>"
+    )
 
 
 def _undo_toast(register: Mapping[str, Any]) -> str:
@@ -919,6 +1080,7 @@ def _action_bar(row: Mapping[str, Any], register: Mapping[str, Any]) -> str:
     amount = f"{int(row.get('signed_cents') or 0) / 100:.2f}"
     when = html.escape(str(row.get("date") or ""), quote=True)
     note = html.escape(str(row.get("note") or ""), quote=True)
+    link_value = html.escape(pay_url, quote=True)
     return f"""
       <details class="cash-register-actions">
         <summary>Actions</summary>
@@ -929,6 +1091,7 @@ def _action_bar(row: Mapping[str, Any], register: Mapping[str, Any]) -> str:
           <form method="post" action="{action}">{hidden}<input type="hidden" name="action" value="edit">
             <label>Amount <input name="amount" inputmode="decimal" value="{html.escape(amount, quote=True)}"></label>
             <label>Date <input type="date" name="due_date" value="{when}"></label>
+            <label>Pay link (optional) <input name="pay_url" type="url" value="{link_value}" placeholder="https://"></label>
             <button type="submit">Save amount and date</button>
           </form>
           <form method="post" action="{action}">{hidden}<input type="hidden" name="action" value="note">
@@ -981,7 +1144,7 @@ def _render_item(row: Mapping[str, Any], register: Mapping[str, Any] | None = No
         f'<td data-label="Date"><span class="cash-register-value">{date_html}</span></td>'
         f'<td data-label="Payee / source"><span class="cash-register-value">'
         f'<span class="cash-register-payee">{html.escape(str(row.get("name") or ""))}</span>'
-        f'{note_html}{transfer_html}{_action_bar(row, register)}</span></td>'
+        f'{note_html}{transfer_html}{_action_bar(row, register)}{_plan_offer(row, register)}</span></td>'
         f'<td data-label="Account"><span class="cash-register-value cash-register-account">'
         f'{html.escape(str(row.get("account_label") or "Other connected"))} {manual_html}</span></td>'
         f'<td data-label="Category"><span class="cash-register-value">{html.escape(str(row.get("category") or ""))}</span></td>'

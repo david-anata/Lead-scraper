@@ -136,6 +136,18 @@ def _validate(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _pay_url_from_notes(value: Any) -> str:
+    from sales_support_agent.services.cashflow.register_plan import read_pay_url
+
+    return read_pay_url({"notes": value})
+
+
+def _notes_with_link(note: str, pay_url: str) -> str:
+    from sales_support_agent.services.cashflow.register_plan import encode_notes
+
+    return encode_notes("", note, pay_url)
+
+
 def _pay_url(value: Any) -> str:
     text = str(value or "").strip()
     if not text:
@@ -161,6 +173,9 @@ def _confidence(certainty: str) -> str:
 
 
 def _public_row(row: dict[str, Any]) -> dict[str, Any]:
+    from sales_support_agent.models.database import overlay_stashed_cash_fields
+
+    row = overlay_stashed_cash_fields(row)
     amount = abs(int(row.get("amount_cents") or 0))
     signed = amount if str(row.get("event_type") or "") == "inflow" else -amount
     status = str(row.get("status") or "")
@@ -183,7 +198,7 @@ def _public_row(row: dict[str, Any]) -> dict[str, Any]:
         "certainty": str(row.get("certainty") or ""),
         "origin": str(row.get("origin") or ""),
         "note": str(row.get("finbot_note") or ""),
-        "pay_url": str(row.get("pay_url") or ""),
+        "pay_url": str(row.get("pay_url") or "") or _pay_url_from_notes(row.get("notes")),
         "status": api_status,
         "stored_status": status,
         "recurring_key": str(row.get("recurring_rule") or ""),
@@ -235,23 +250,33 @@ def _template_id(connection: Any, recurring_key: str) -> Optional[str]:
 
 
 def _load_full(connection: Any, event_id: str) -> dict[str, Any]:
+    from sales_support_agent.models.database import overlay_stashed_cash_fields
+
     row = connection.execute(
         text("SELECT * FROM cash_events WHERE id = :id"),
         {"id": event_id},
     ).fetchone()
     if row is None:
         raise PlannedItemError(404, "Planned item disappeared before it could be read back.")
-    return dict(row._mapping)
+    return overlay_stashed_cash_fields(dict(row._mapping))
 
 
 def _link_match(connection: Any, planned: dict[str, Any]) -> None:
     if str(planned.get("status") or "") not in {"planned", "pending", "overdue"}:
         return
+    from sales_support_agent.models.database import (
+        overlay_stashed_cash_fields,
+        select_existing_cash_columns,
+    )
+
+    columns = select_existing_cash_columns(connection, [
+        "id", "amount_cents", "due_date", "effective_date", "event_type",
+        "account_key", "matched_to_id", "status", "record_kind", "notes",
+    ])
     candidates = connection.execute(
         text(
-            """
-            SELECT id, amount_cents, due_date, effective_date, event_type,
-                   account_key, matched_to_id, status, record_kind
+            f"""
+            SELECT {", ".join(columns)}
             FROM cash_events
             WHERE record_kind = 'transaction'
               AND status IN ('posted', 'pending')
@@ -261,7 +286,10 @@ def _link_match(connection: Any, planned: dict[str, Any]) -> None:
         ),
         {"event_type": planned.get("event_type")},
     ).fetchall()
-    chosen = pick_posted_match(planned, [dict(row._mapping) for row in candidates])
+    chosen = pick_posted_match(
+        planned,
+        [overlay_stashed_cash_fields(dict(row._mapping)) for row in candidates],
+    )
     if chosen is None:
         return
     now = _now()
@@ -334,7 +362,7 @@ def upsert_planned_item(source_id: str, payload: dict[str, Any]) -> dict[str, An
             "due_date": clean["date"].isoformat(),
             "status": stored_status,
             "confidence": _confidence(clean["certainty"]),
-            "notes": clean["note"],
+            "notes": _notes_with_link(clean["note"], clean["pay_url"]),
             "account_key": clean["account_key"],
             "counterparty_account_key": clean["counterparty_account_key"],
             "certainty": clean["certainty"],
@@ -350,8 +378,7 @@ def upsert_planned_item(source_id: str, payload: dict[str, Any]) -> dict[str, An
             from sales_support_agent.models.database import insert_cash_event
 
             event_id = str(uuid4())
-            insert_cash_event(
-                connection,
+            insert_kwargs = dict(
                 id=event_id,
                 source="finbot",
                 source_id=source_id,
@@ -364,7 +391,7 @@ def upsert_planned_item(source_id: str, payload: dict[str, Any]) -> dict[str, An
                 due_date=clean["date"],
                 status=stored_status,
                 confidence=_confidence(clean["certainty"]),
-                notes=clean["note"],
+                notes=_notes_with_link(clean["note"], clean["pay_url"]),
                 account_key=clean["account_key"],
                 counterparty_account_key=clean["counterparty_account_key"],
                 certainty=clean["certainty"],
@@ -375,6 +402,7 @@ def upsert_planned_item(source_id: str, payload: dict[str, Any]) -> dict[str, An
                 created_at=now,
                 updated_at=now,
             )
+            insert_cash_event(connection, **insert_kwargs)
             if template_id:
                 connection.execute(
                     text(
@@ -385,32 +413,13 @@ def upsert_planned_item(source_id: str, payload: dict[str, Any]) -> dict[str, An
             result = "created"
         else:
             event_id = str(existing["id"])
-            connection.execute(
-                text(
-                    """
-                    UPDATE cash_events
-                    SET event_type = :event_type,
-                        category = :category,
-                        name = :name,
-                        vendor_or_customer = :vendor_or_customer,
-                        amount_cents = :amount_cents,
-                        due_date = :due_date,
-                        status = :status,
-                        confidence = :confidence,
-                        notes = :notes,
-                        account_key = :account_key,
-                        counterparty_account_key = :counterparty_account_key,
-                        certainty = :certainty,
-                        origin = :origin,
-                        finbot_note = :finbot_note,
-                        pay_url = :pay_url,
-                        recurring_rule = :recurring_rule,
-                        recurring_template_id = :recurring_template_id,
-                        updated_at = :now
-                    WHERE id = :id AND source = 'finbot'
-                    """
-                ),
-                {**fields, "id": event_id},
+            from sales_support_agent.models.database import update_cash_event_fields
+
+            update_cash_event_fields(
+                connection,
+                event_id,
+                fields,
+                source_limit="finbot",
             )
             result = "updated"
         if clean["status"] == "skipped":

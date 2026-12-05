@@ -315,6 +315,87 @@ def test_outflow_venmo_is_not_called_income_and_masks_map_accounts() -> None:
     assert by_name["Grocery"]["balance_cents"] is not None
 
 
+def _charge(name, when, amount=2900):
+    return {
+        "name": name,
+        "account_key": "MACU",
+        "event_type": "outflow",
+        "amount_cents": amount,
+        "date": date.fromisoformat(when),
+        "category": "software",
+    }
+
+
+def test_repeating_bills_are_suggested_and_not_added_when_already_planned() -> None:
+    from sales_support_agent.services.cashflow.register_plan import suggest_repeating_bills
+
+    charges = [
+        _charge("Amazon web services", day)
+        for day in ("2026-06-02", "2026-07-02", "2026-08-02", "2026-09-02", "2026-10-02", "2026-11-02")
+    ]
+    suggestions = suggest_repeating_bills(charges, [], as_of=TODAY)
+    assert len(suggestions) == 1
+    assert suggestions[0]["cadence"] == "monthly"
+    assert suggestions[0]["next_date"] == "2027-01-01"
+    skipped = suggest_repeating_bills(
+        charges,
+        [{"name": "AWS", "amount_cents": 2900, "status": "planned", "event_type": "outflow"}],
+        as_of=TODAY,
+    )
+    assert skipped == []
+    dismissed = suggest_repeating_bills(charges, [], as_of=TODAY, dismissed={suggestions[0]["key"]})
+    assert dismissed == []
+    assert suggest_repeating_bills(charges[:1], [], as_of=TODAY) == []
+
+
+def test_last_week_explains_why_a_planned_item_did_not_match() -> None:
+    register = _register([
+        _row(id="none", name="Quiet vendor", due_date="2026-11-25", amount_cents=2200, source="finbot"),
+        _row(id="amount-plan", name="Render", due_date="2026-11-26", amount_cents=10000, source="finbot"),
+        _row(
+            id="amount-bank", name="Render", source="plaid", record_kind="transaction",
+            status="posted", due_date="2026-11-26", amount_cents=15000, account_key="MACU",
+        ),
+        _row(id="date-plan", name="Google", due_date="2026-11-24", amount_cents=5000, source="finbot"),
+        _row(
+            id="date-bank", name="Google", source="plaid", record_kind="transaction",
+            status="posted", due_date="2026-11-10", amount_cents=5000, account_key="MACU",
+        ),
+        _row(
+            id="lonely", name="Brand new software", source="plaid", record_kind="transaction",
+            status="posted", due_date="2026-12-03", amount_cents=1800, account_key="MACU",
+        ),
+    ])
+    reasons = {row["name"]: row["reason"] for row in register["last_week"]}
+    assert reasons["Quiet vendor"] == "No matching charge"
+    assert reasons["Render"] == "Amount differs by $50"
+    assert reasons["Google"] == "Date outside window"
+    lonely = next(row for row in _items(register) if row["name"] == "Brand new software")
+    assert lonely["offer_plan"] is True
+    friday = render_cash_register_page(register)
+    assert 'id="cash-register-last-week" open' not in friday
+    assert "Pay link (optional)" in friday
+    assert "Suggested repeating bills" not in friday
+    monday = render_cash_register_page(_register([], as_of=date(2026, 12, 7)))
+    assert 'id="cash-register-last-week" open' in monday
+
+
+def test_pay_link_is_read_from_notes_when_the_column_is_empty() -> None:
+    import json
+
+    from sales_support_agent.services.cashflow.register_plan import encode_notes, read_pay_url
+
+    encoded = encode_notes("call them", "call them", "https://pay.example/bill")
+    register = _register([
+        _row(id="linked", name="Fora", due_date="2026-12-08", notes=encoded, pay_url=""),
+    ])
+    item = next(row for row in _items(register) if row["name"] == "Fora")
+    assert item["pay_url"] == "https://pay.example/bill"
+    assert item["note"] == "call them"
+    assert json.loads(encoded)["pay_url"] == "https://pay.example/bill"
+    assert read_pay_url({"notes": encoded}) == "https://pay.example/bill"
+
+
 def test_income_is_green_and_outflow_is_red_with_signs() -> None:
     page = render_cash_register_page(_register([
         _row(id="in", name="Client", event_type="inflow", due_date="2026-12-08", amount_cents=123456, source="qbo"),

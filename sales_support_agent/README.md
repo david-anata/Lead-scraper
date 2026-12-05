@@ -630,6 +630,15 @@ header. That second key works only on these routes. When it is unset, it is
 ignored and the sales key behaves as before. Do not send a browser session
 cookie, and do not copy either value into chat or a pull request.
 
+An optional `pay_url` is a pay link. Startup reads the `cash_events` columns
+that exist and writes only those. `account_key`, `counterparty_account_key`,
+`certainty`, and `pay_url` are kept in the existing `notes` JSON when their
+columns are missing, so a planned item is still saved. The table owner can add
+the columns with `sales_support_agent/migrations/20261205_cash_register_columns.sql`.
+The application role cannot. The same page can suggest repeating MACU bills,
+add an unmatched bank charge to the plan, and list last week's unmatched
+planned items. Nothing is added until someone chooses.
+
 - `PUT /api/internal/finance/planned-items/{source_id}` creates or updates one
   planned item. Repeat calls with the same `source_id` update the row.
 - `POST /api/internal/finance/planned-items/batch` upserts many items under an

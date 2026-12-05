@@ -2963,6 +2963,69 @@ input:focus, select:focus, textarea:focus {
   font-size: 14px;
 }
 
+.cash-register-panel {
+  border: 1px solid var(--anata-line);
+  border-radius: 16px;
+  padding: 12px 14px;
+  background: var(--anata-paper, #fffdf9);
+}
+
+.cash-register-panel h2,
+.cash-register-panel summary {
+  font-family: "Montserrat", sans-serif;
+  font-size: 15px;
+  font-weight: 700;
+  margin: 0;
+}
+
+.cash-register-panel p,
+.cash-register-panel li {
+  margin: 6px 0 0;
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+.cash-register-panel ul {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.cash-register-panel li,
+.cash-register-add,
+.cash-register-plan-offer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: center;
+}
+
+.cash-register-panel button,
+.cash-register-plan-offer button {
+  border: 0;
+  background: transparent;
+  color: var(--anata-sky-deep);
+  font: 700 12px/1.2 "Montserrat", sans-serif;
+  cursor: pointer;
+  padding: 0;
+}
+
+.cash-register-add {
+  margin-top: 10px;
+}
+
+.cash-register-add input {
+  min-height: 36px;
+  border: 1px solid var(--anata-line);
+  border-radius: 8px;
+  padding: 4px 8px;
+}
+
+.cash-register-plan-offer {
+  margin-top: 4px;
+}
+
 .cash-register-actions {
   margin-top: 6px;
 }
