@@ -11,6 +11,7 @@ from typing import Any
 from uuid import NAMESPACE_URL, uuid5
 
 from sqlalchemy import create_engine, inspect, select, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 from sqlalchemy.pool import NullPool
 
@@ -63,6 +64,31 @@ def _normalize_db_url(url: str) -> str:
     return url
 
 
+def _is_vercel_runtime() -> bool:
+    """True when this process is a Vercel function.
+
+    The legacy ``VERCEL`` flag is not set on every services runtime. The
+    other Vercel variables, and the runtime directory the function is
+    unpacked into, are enough to recognize it.
+    """
+
+    if any(
+        os.getenv(name)
+        for name in ("VERCEL", "VERCEL_ENV", "VERCEL_URL", "VERCEL_REGION")
+    ):
+        return True
+    return os.path.isdir("/var/task/_vendor/vercel_runtime")
+
+
+def _schema_privilege_error(exc: BaseException) -> bool:
+    """True when Postgres refused a schema change to the app role."""
+
+    orig = getattr(exc, "orig", None)
+    if orig is not None and orig.__class__.__name__ == "InsufficientPrivilege":
+        return True
+    return "permission denied" in str(exc).lower()
+
+
 def _engine_options(database_url: str) -> dict[str, Any]:
     """Use request-scoped connections in Vercel's serverless runtime.
 
@@ -73,7 +99,7 @@ def _engine_options(database_url: str) -> dict[str, Any]:
     accumulating across instances.
     """
 
-    if os.getenv("VERCEL") and database_url.startswith("postgresql"):
+    if _is_vercel_runtime() and database_url.startswith("postgresql"):
         return {"poolclass": NullPool}
     return {}
 
@@ -148,32 +174,43 @@ def init_database(session_factory: sessionmaker[Session]) -> None:
     existing_postgres_tables = inspector.get_table_names()
     if not existing_postgres_tables:
         Base.metadata.create_all(bind=engine)
-    elif os.getenv("VERCEL"):
+    elif _is_vercel_runtime():
         # Vercel's runtime credential is intentionally a data-access role, not
         # the schema owner. The persistent database is migrated separately;
         # attempting even no-op DDL here makes every serverless request crash.
         logger.info("Skipping Postgres schema migrations in Vercel runtime")
         return
-    _apply_postgres_compat_migrations(engine)
-    _ensure_building_tables(engine)
-    _ensure_building_columns(engine)
-    _ensure_finance_settlement_tables(engine)
-    _ensure_plaid_environment_column(engine)
-    ensure_finance_trust_schema(engine)
-    _backfill_legacy_settlements(engine)
-    _ensure_hr_tables(engine)
-    _ensure_content_tables(engine)
-    _ensure_hr_columns(engine)
-    _ensure_email_login_table(engine)
-    _repair_legacy_building_event_inquiries(session_factory)
-    ensure_job_lease_schema(engine)
-    ensure_website_ops_storage_schema(engine)
-    ensure_outbound_schema(engine)
-    ensure_outbound_settings_schema(engine, force=True)
-    ensure_outbound_batch_schema(engine, force=True)
-    _ensure_outbound_enrich_tables(engine)
-    _ensure_outbound_campaign_tables(engine)
-    _ensure_sales_call_tables(engine)
+    try:
+        _apply_postgres_compat_migrations(engine)
+        _ensure_building_tables(engine)
+        _ensure_building_columns(engine)
+        _ensure_finance_settlement_tables(engine)
+        _ensure_plaid_environment_column(engine)
+        ensure_finance_trust_schema(engine)
+        _backfill_legacy_settlements(engine)
+        _ensure_hr_tables(engine)
+        _ensure_content_tables(engine)
+        _ensure_hr_columns(engine)
+        _ensure_email_login_table(engine)
+        _repair_legacy_building_event_inquiries(session_factory)
+        ensure_job_lease_schema(engine)
+        ensure_website_ops_storage_schema(engine)
+        ensure_outbound_schema(engine)
+        ensure_outbound_settings_schema(engine, force=True)
+        ensure_outbound_batch_schema(engine, force=True)
+        _ensure_outbound_enrich_tables(engine)
+        _ensure_outbound_campaign_tables(engine)
+        _ensure_sales_call_tables(engine)
+    except DBAPIError as exc:
+        if not _schema_privilege_error(exc):
+            raise
+        # The app role can read and write rows. It cannot create tables.
+        # Leave the schema as it is and keep serving.
+        logger.warning(
+            "Skipping Postgres schema migrations after %s",
+            type(getattr(exc, "orig", exc)).__name__,
+        )
+        return
 
 
 def _ensure_sales_call_tables(engine: Any) -> None:
