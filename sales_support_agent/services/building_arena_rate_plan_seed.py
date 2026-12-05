@@ -23,10 +23,11 @@ from sales_support_agent.models.entities import (
 )
 from sales_support_agent.services.building_event_policy import (
     CANCELLATION_POLICY,
+    EVENT_NIGHT_CENTS,
     FULL_DAY_CENTS,
-    FULL_PLUS_HALF_CENTS,
     HALF_DAY_CENTS,
-    TWO_FULL_DAYS_CENTS,
+    PUBLISHED_PRICE_COPY,
+    SATURDAY_PAST_MIDNIGHT_MESSAGE,
 )
 from sales_support_agent.services.building_launch_readiness import (
     ARENA_LAUNCH_DECISIONS,
@@ -37,12 +38,12 @@ from sales_support_agent.services.building_launch_readiness import (
 
 ARENA_RATE_PLAN_NAME = "Arena owner-reconciled commercial draft"
 ARENA_CANCELLATION_POLICY = CANCELLATION_POLICY
+ARENA_PUBLIC_PRICE = "Event night or half day $1,500 · Full day $2,000"
 ARENA_POLICY_NOTE = (
-    "November 10, 2026 event policy. Half day (up to 6 hours) $1,500, full "
-    "day $2,000, full day plus a half day $3,000, two full days $3,500. No "
-    "hourly rate, no security deposit, and no upfront cleaning fee. 50% books "
-    "the date and the rest is due before the event. A cancellation within 7 "
-    "days of payment is refunded in full; after that the paid 50% is forfeited."
+    "December 4, 2026 event policy, approved 8:35 PM Mountain Time. "
+    f"{PUBLISHED_PRICE_COPY} No upfront cleaning fee. 50% books the date and "
+    "the rest is due before the event. A cancellation within 7 days of "
+    "payment is refunded in full; after that the paid 50% is forfeited."
 )
 ARENA_TAX_EVIDENCE = (
     "Owner/accountant approval recorded 2026-07-30; Utah State Tax Commission "
@@ -76,10 +77,7 @@ def build_arena_commercial_draft(
         status="draft",
         currency="USD",
         unit_amount_cents=0,
-        public_price_display=(
-            "Half day $1,500 · Full day $2,000 · "
-            "Full + half $3,000 · Two full days $3,500"
-        ),
+        public_price_display=ARENA_PUBLIC_PRICE,
         booking_unit="day_portion",
         minimum_units=1,
         deposit_type="percent",
@@ -133,10 +131,25 @@ def build_arena_commercial_draft(
             "maximum_public_capacity": 200,
             "policy_note": ARENA_POLICY_NOTE,
             "half_day_amount_cents": HALF_DAY_CENTS,
+            "event_night_amount_cents": EVENT_NIGHT_CENTS,
             "full_day_amount_cents": FULL_DAY_CENTS,
-            "full_plus_half_amount_cents": FULL_PLUS_HALF_CENTS,
-            "two_full_days_amount_cents": TWO_FULL_DAYS_CENTS,
             "minimum_base_amount_cents": HALF_DAY_CENTS,
+            "multi_day": {
+                "rule": "sum_of_full_days_and_half_days",
+                "full_day_amount_cents": FULL_DAY_CENTS,
+                "half_day_or_event_night_amount_cents": HALF_DAY_CENTS,
+                "note": (
+                    "Each full day is $2,000. Each extra half day or event "
+                    "night is $1,500."
+                ),
+            },
+            "custom_deals": "Custom deals may vary.",
+            "saturday_past_midnight": {
+                "pricing": "hourly",
+                "amount_cents": None,
+                "quoted_by": "staff",
+                "note": SATURDAY_PAST_MIDNIGHT_MESSAGE,
+            },
             "booking_deposit": {
                 "percent_bps": 5_000,
                 "non_refundable": False,
@@ -186,7 +199,8 @@ def build_arena_commercial_draft(
                 "requires_approval": True,
                 "note": (
                     "Extensions beyond the booked window need approval and "
-                    "are quoted separately."
+                    "are quoted separately. Late Saturday events that run "
+                    "past midnight are priced hourly and quoted by staff."
                 ),
             },
             "rush_addon_fee_percent_bps": 2_000,
@@ -201,14 +215,26 @@ def build_arena_commercial_draft(
                 "terms": [
                     "6000_square_feet",
                     "capacity_200",
-                    "half_day_1500",
+                    "half_day_or_event_night_1500",
                     "full_day_2000",
-                    "full_plus_half_3000",
-                    "two_full_days_3500",
-                    "no_hourly_rate",
+                    "multi_day_sums_full_and_half",
+                    "custom_deals_may_vary",
+                    "saturday_past_midnight_hourly_staff_quote",
                     "no_upfront_cleaning_fee",
                     "no_security_deposit",
                     "50_percent_to_book",
+                ],
+            },
+            {
+                "source": "Owner event policy, December 4, 2026, 8:35 PM Mountain Time",
+                "classification": "owner_approved_business_rules",
+                "terms": [
+                    "event_night_or_half_day_1500",
+                    "full_day_2000",
+                    "multi_day_sums_full_and_half",
+                    "no_security_deposit",
+                    "custom_deals_may_vary",
+                    "saturday_past_midnight_hourly_quoted_by_staff",
                 ],
             },
             {
@@ -369,21 +395,25 @@ def ensure_arena_commercial_draft(
 
 
 def _policy_signature(plan: BuildingRatePlan) -> tuple[Any, ...]:
-    """The commercial facts the November 10 refresh is allowed to change."""
+    """The commercial facts a pricing refresh is allowed to change."""
 
     terms = dict(plan.commercial_terms_json or {})
     security = terms.get("security_deposit")
     security_cents = (
         int(security.get("amount_cents") or 0) if isinstance(security, dict) else None
     )
+    saturday = terms.get("saturday_past_midnight")
+    saturday_pricing = (
+        str(saturday.get("pricing") or "") if isinstance(saturday, dict) else ""
+    )
     return (
         str(plan.public_price_display or ""),
         str(plan.booking_unit or ""),
         int(plan.unit_amount_cents or 0),
         int(terms.get("half_day_amount_cents") or 0),
+        int(terms.get("event_night_amount_cents") or 0),
         int(terms.get("full_day_amount_cents") or 0),
-        int(terms.get("full_plus_half_amount_cents") or 0),
-        int(terms.get("two_full_days_amount_cents") or 0),
+        saturday_pricing,
         security_cents,
         str(plan.cancellation_policy or ""),
     )
@@ -410,7 +440,7 @@ def refresh_canonical_arena_event_policy(
     *,
     actor: str = "agent-predeploy",
 ) -> str:
-    """Bring the named Arena draft in line with the November 10, 2026 card.
+    """Bring the named Arena draft in line with the December 4, 2026 card.
 
     Additive and narrow: only the plan named ``ARENA_RATE_PLAN_NAME`` on the
     Arena offering is rewritten. Operator plans with any other name are left
@@ -449,7 +479,7 @@ def refresh_canonical_arena_event_policy(
             BuildingAuditEvent(
                 entity_type="rate_plan",
                 entity_id=plan.id,
-                action="november_2026_event_policy_applied",
+                action="december_2026_arena_pricing_applied",
                 actor=actor,
                 before_json={"fields": changed, "note": "previous commercial card"},
                 after_json={

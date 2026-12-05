@@ -1,17 +1,21 @@
-"""Arena event policy effective November 10, 2026.
+"""Arena event policy approved December 4, 2026 at 8:35 PM Mountain Time.
 
-David Narayan confirmed this card. The voice receptionist knowledge in
+David Narayan approved this card. The voice receptionist knowledge in
 ``voice/data/anata_building.md`` matches it. Pricing, hours, deposits, and
-the words a quote or auto-reply uses should come from here so they cannot
-drift back to the retired hourly rate.
+the words a quote or auto-reply uses should come from here.
 
-There is no hourly rate, no security deposit, and no upfront cleaning fee.
-Weekday business events are not auto-quoted. Large parties are weekends only,
-inside the posted hours, except New Year's Eve.
+An event night or a half day, up to 6 hours, is $1,500. A full day is $2,000.
+A longer stay adds those rates: $2,000 for each full day and $1,500 for each
+extra half day or event night. There is no security deposit. Custom deals may
+vary. A late Saturday event that runs past midnight is priced hourly and
+quoted by staff. No hourly dollar amount is published. Weekday business
+events are not auto-quoted. Large parties are weekends only, inside the
+posted hours, except New Year's Eve.
 """
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from typing import Any
@@ -20,34 +24,51 @@ from zoneinfo import ZoneInfo
 
 MOUNTAIN = ZoneInfo("America/Denver")
 
-#: Published venue rental. Amounts are cents.
+#: Published venue rental. Amounts are cents. An event night and a half day
+#: are the same rate.
 HALF_DAY_CENTS = 150_000
+EVENT_NIGHT_CENTS = 150_000
 FULL_DAY_CENTS = 200_000
-FULL_PLUS_HALF_CENTS = 300_000
-TWO_FULL_DAYS_CENTS = 350_000
 
 PUBLISHED_CARD_CENTS = {
     "half": HALF_DAY_CENTS,
+    "event_night": EVENT_NIGHT_CENTS,
     "full": FULL_DAY_CENTS,
-    "full_plus_half": FULL_PLUS_HALF_CENTS,
-    "two_full": TWO_FULL_DAYS_CENTS,
 }
 
 DAY_PORTION_LABELS = {
     "half": "Half day (up to 6 hours)",
+    "event_night": "Event night (up to 6 hours)",
     "full": "Full day",
-    "full_plus_half": "Full day + second-day half",
-    "two_full": "Two full days",
 }
 
-#: Representative hour counts the public estimator already used for the card.
-#: A real start and end on one calendar day never uses these multi-day buckets.
+#: Representative hour counts. A real start and end uses calendar days.
+#: Twelve hours stands in for one full day when only a length is known.
+HOUR_BUCKET_HALF_MAX = 6
 HOUR_BUCKET_FULL_MAX = 12
-HOUR_BUCKET_FULL_PLUS_HALF_MAX = 18
-HOUR_BUCKET_TWO_FULL_MAX = 24
 
-#: The retired card. Stored leads that still have exactly these figures are
-#: restated on the new card. A different hourly rate was negotiated and stays.
+PUBLISHED_PRICE_COPY = (
+    "$1,500 for an event night or a half day (up to 6 hours), and $2,000 for "
+    "a full day. Additional days are $2,000 per full day plus $1,500 per extra "
+    "half day or event night. There is no security deposit. Custom deals may "
+    "vary. Late Saturday events that run past midnight are priced hourly and "
+    "quoted by staff."
+)
+
+SATURDAY_PAST_MIDNIGHT_MESSAGE = (
+    "Late Saturday events that run past midnight are priced hourly. "
+    "The team will quote that rate."
+)
+
+#: Older requests used these names for the retired bundle prices. They still
+#: price, as the sum of the current day rates, and they are not a published tier.
+_LEGACY_PORTIONS = {
+    "full_plus_half": "f1+h1",
+    "two_full": "f2+h0",
+}
+
+#: The retired $175 hourly plan. A lead saved at exactly this rate is restated
+#: on the day card. A different negotiated hourly rate stays as agreed.
 LEGACY_HOURLY_RATE_CENTS = 17_500
 LEGACY_CLEANING_FEE_CENTS = 25_000
 LEGACY_SECURITY_DEPOSIT_CENTS = 50_000
@@ -113,12 +134,118 @@ _BUSINESS_WORDS = (
 _ALCOHOL_YES = {"yes", "y", "true", "alcohol", "bar", "open bar", "open-bar"}
 
 
-def portion_for_hours(hours: float | int | None) -> str | None:
-    """Map a bare hour count onto the published card.
+def normalize_portion(portion: str | None) -> str | None:
+    """Return the canonical portion key, including retired bundle aliases."""
 
-    6 hours is a half day. 8 hours is a full day. 18 hours stands in for a
-    day and a half, and 24 hours for two full days. Longer than that is not
-    on the card.
+    key = str(portion or "").strip()
+    if not key:
+        return None
+    return _LEGACY_PORTIONS.get(key, key)
+
+
+def composition_of(portion: str | None) -> tuple[int, int, int] | None:
+    """Return ``(full days, half days, event nights)`` for one portion key."""
+
+    key = normalize_portion(portion)
+    if key == "half":
+        return (0, 1, 0)
+    if key == "event_night":
+        return (0, 0, 1)
+    if key == "full":
+        return (1, 0, 0)
+    if key is None:
+        return None
+    match = re.fullmatch(r"f(\d+)\+h(\d+)", key)
+    if match is None:
+        return None
+    full_days = int(match.group(1))
+    half_days = int(match.group(2))
+    if full_days == 0 and half_days == 0:
+        return None
+    return (full_days, half_days, 0)
+
+
+def composed_portion(full_days: int, half_days: int) -> str | None:
+    """Name a stay built from full days and half days or event nights."""
+
+    if full_days < 0 or half_days < 0:
+        return None
+    if full_days == 0 and half_days == 1:
+        return "half"
+    if full_days == 1 and half_days == 0:
+        return "full"
+    if full_days == 0 and half_days == 0:
+        return None
+    return f"f{full_days}+h{half_days}"
+
+
+def portion_label(portion: str | None) -> str:
+    """Customer-facing name for a portion, including a summed multi-day stay."""
+
+    key = normalize_portion(portion)
+    if key in DAY_PORTION_LABELS:
+        return DAY_PORTION_LABELS[key]
+    counts = composition_of(key)
+    if counts is None:
+        return "Venue rental"
+    full_days, half_days, nights = counts
+    parts: list[str] = []
+    if full_days:
+        parts.append(f"{full_days} full day" + ("s" if full_days != 1 else ""))
+    if half_days:
+        parts.append(f"{half_days} half day" + ("s" if half_days != 1 else ""))
+    if nights:
+        parts.append(f"{nights} event night" + ("s" if nights != 1 else ""))
+    return " + ".join(parts) or "Venue rental"
+
+
+def representative_units(portion: str | None) -> int:
+    """Hour count add-ons use. A full day counts as 12, a short block as 6."""
+
+    counts = composition_of(portion)
+    if counts is None:
+        return 0
+    full_days, half_days, nights = counts
+    return full_days * HOUR_BUCKET_FULL_MAX + (half_days + nights) * HOUR_BUCKET_HALF_MAX
+
+
+def _positive_cents(value: Any, default: int) -> int:
+    try:
+        amount = int(value or 0)
+    except (TypeError, ValueError):
+        return default
+    return amount if amount > 0 else default
+
+
+def cents_for_portion(
+    portion: str | None,
+    terms: dict[str, Any] | None = None,
+) -> int | None:
+    """Price one portion from the full-day and half-day rates.
+
+    Retired bundle amounts stored on a plan are ignored. A multi-day total is
+    the sum of that plan's full-day and half-day rates, or the published
+    rates when the plan does not set them. An event night uses its own stored
+    rate when one is set, and otherwise the half-day rate.
+    """
+
+    counts = composition_of(portion)
+    if counts is None:
+        return None
+    full_days, half_days, nights = counts
+    stored = dict(terms or {})
+    half = _positive_cents(stored.get("half_day_amount_cents"), HALF_DAY_CENTS)
+    full = _positive_cents(stored.get("full_day_amount_cents"), FULL_DAY_CENTS)
+    night = _positive_cents(stored.get("event_night_amount_cents"), half)
+    return full_days * full + half_days * half + nights * night
+
+
+def portion_for_hours(hours: float | int | None) -> str | None:
+    """Map a bare hour count onto the published rates.
+
+    6 hours is a half day. 8 hours, and anything through 12, is a full day.
+    Longer stays add full days of 12 hours. A remainder of 6 hours or less is
+    one extra half day or event night.
     """
 
     if hours is None:
@@ -126,19 +253,21 @@ def portion_for_hours(hours: float | int | None) -> str | None:
     amount = float(hours)
     if amount <= 0:
         return None
-    if amount <= 6:
+    if amount <= HOUR_BUCKET_HALF_MAX:
         return "half"
     if amount <= HOUR_BUCKET_FULL_MAX:
         return "full"
-    if amount <= HOUR_BUCKET_FULL_PLUS_HALF_MAX:
-        return "full_plus_half"
-    if amount <= HOUR_BUCKET_TWO_FULL_MAX:
-        return "two_full"
-    return None
+    full_days = int(amount // HOUR_BUCKET_FULL_MAX)
+    remainder = amount - full_days * HOUR_BUCKET_FULL_MAX
+    if remainder <= 0:
+        return composed_portion(full_days, 0)
+    if remainder <= HOUR_BUCKET_HALF_MAX:
+        return composed_portion(full_days, 1)
+    return composed_portion(full_days + 1, 0)
 
 
 def portion_for_days(days: float | int | None) -> str | None:
-    """Map 0.5, 1, 1.5, and 2 days onto the published card."""
+    """Map a day count onto full days plus at most one extra half day."""
 
     if days is None:
         return None
@@ -149,11 +278,13 @@ def portion_for_days(days: float | int | None) -> str | None:
         return "half"
     if amount <= 1:
         return "full"
-    if amount <= 1.5:
-        return "full_plus_half"
-    if amount <= 2:
-        return "two_full"
-    return None
+    full_days = int(amount)
+    fraction = amount - full_days
+    if fraction <= 1e-9:
+        return composed_portion(full_days, 0)
+    if fraction <= 0.5 + 1e-9:
+        return composed_portion(full_days, 1)
+    return composed_portion(full_days + 1, 0)
 
 
 def quote_duration(
@@ -162,43 +293,71 @@ def quote_duration(
     days: float | int | None = None,
     day_portion: str | None = None,
 ) -> tuple[str | None, int | None]:
-    """Return ``(portion, cents)`` for one published block, or ``(None, None)``."""
+    """Return ``(portion, cents)`` for the published rates, or ``(None, None)``."""
 
-    portion = str(day_portion or "").strip() or None
+    portion = normalize_portion(str(day_portion or "").strip() or None)
     if portion is None and days is not None:
         portion = portion_for_days(days)
     if portion is None and hours is not None:
         portion = portion_for_hours(hours)
-    if portion not in PUBLISHED_CARD_CENTS:
+    if portion is None:
         return None, None
-    return portion, PUBLISHED_CARD_CENTS[portion]
+    amount = cents_for_portion(portion)
+    if amount is None:
+        return None, None
+    counts = composition_of(portion)
+    if counts == (1, 0, 0):
+        portion = "full"
+    elif counts == (0, 1, 0):
+        portion = "half"
+    elif counts == (0, 0, 1):
+        portion = "event_night"
+    return portion, amount
+
+
+def is_late_saturday_past_midnight(starts_at: datetime, ends_at: datetime) -> bool:
+    """A Saturday evening that only spills past midnight, before Sunday opens.
+
+    A Saturday that starts before 5:00 PM and continues into Sunday morning is
+    a multi-day booking. A window that reaches Sunday's 8:00 AM guest open is
+    a multi-day booking. Ending at midnight is still inside Saturday.
+    """
+
+    start = _aware(starts_at).astimezone(MOUNTAIN)
+    end = _aware(ends_at).astimezone(MOUNTAIN)
+    if end <= start or start.weekday() != 5 or start.hour < 17:
+        return False
+    midnight = datetime.combine(
+        start.date() + timedelta(days=1), time.min, tzinfo=MOUNTAIN
+    )
+    if end <= midnight:
+        return False
+    sunday_open = midnight.replace(hour=8)
+    return end <= sunday_open
 
 
 def portion_for_span(starts_at: datetime, ends_at: datetime) -> str | None:
     """Price a real start and end by the calendar days it occupies.
 
-    One calendar day is a half day up to 6 hours and a full day after that,
-    including a Saturday that runs 8:00 AM to midnight. A second day is a
-    half day when it is 6 hours or less and a full day when it is longer.
+    One calendar day is an event night or half day up to 6 hours, and a full
+    day after that, including a Saturday that ends at midnight. Each later day
+    is priced the same way and the days are added. A late Saturday that only
+    runs past midnight, and ends before Sunday opens, is not on this card.
     """
 
     start = _aware(starts_at).astimezone(MOUNTAIN)
     end = _aware(ends_at).astimezone(MOUNTAIN)
-    if end <= start:
+    if end <= start or is_late_saturday_past_midnight(start, end):
         return None
     lengths = _hours_per_calendar_day(start, end)
-    if not lengths or len(lengths) > 2:
+    if not lengths:
         return None
-    kinds = ["half" if hours <= 6 else "full" for hours in lengths]
-    if kinds == ["half"]:
-        return "half"
-    if kinds == ["full"]:
-        return "full"
-    if sorted(kinds) == ["full", "half"]:
-        return "full_plus_half"
-    if kinds == ["full", "full"]:
-        return "two_full"
-    return None
+    kinds = ["half" if hours <= HOUR_BUCKET_HALF_MAX else "full" for hours in lengths]
+    if len(kinds) == 1:
+        if kinds[0] == "half" and start.hour >= 17:
+            return "event_night"
+        return kinds[0]
+    return composed_portion(kinds.count("full"), kinds.count("half"))
 
 
 def is_new_years_eve(day: date | None) -> bool:
@@ -300,11 +459,12 @@ def evaluate_event_request(
     days: float | int | None = None,
     day_portion: str | None = None,
 ) -> EventQuoteDecision:
-    """Apply the November 10 policy to one request.
+    """Apply the December 4, 2026 policy to one request.
 
     A missing date does not invent a weekday. Hours are still priced from the
     card. A weekday business request produces no price. A party outside the
-    posted weekend hours is rejected, except New Year's Eve.
+    posted weekend hours is rejected, except New Year's Eve. A late Saturday
+    that runs past midnight is not given a dollar amount.
     """
 
     kind = classify_event(
@@ -315,6 +475,23 @@ def evaluate_event_request(
     )
     start_clock = parse_clock(guest_start)
     end_clock = parse_clock(guest_end)
+    if (
+        event_date is not None
+        and start_clock is not None
+        and end_clock is not None
+    ):
+        window_start, window_end = _span(event_date, start_clock, end_clock)
+        if is_late_saturday_past_midnight(window_start, window_end):
+            return EventQuoteDecision(
+                kind=kind,
+                quotable=False,
+                rejected=False,
+                review_required=True,
+                message=SATURDAY_PAST_MIDNIGHT_MESSAGE,
+                questions=PARTY_REVIEW_QUESTIONS if kind == "party" else (),
+                day_portion=None,
+                venue_cents=None,
+            )
     if event_date is not None and kind == "party" and not is_new_years_eve(event_date):
         problem = _party_schedule_problem(event_date, start_clock, end_clock)
         if problem:
@@ -404,25 +581,25 @@ def customer_receipt_note(decision: EventQuoteDecision) -> str:
             "can fall on a weekday. The team will follow up about a weekend "
             "that works. This email does not book the date."
         )
+    if decision.message == SATURDAY_PAST_MIDNIGHT_MESSAGE:
+        return (
+            f"{SATURDAY_PAST_MIDNIGHT_MESSAGE} This email does not book the date."
+        )
     if decision.message == WEEKDAY_BUSINESS_MESSAGE:
         return (
             f"{WEEKDAY_BUSINESS_MESSAGE} This email does not book the date."
         )
     if decision.kind == "party":
         return (
-            "Weekend pricing is $1,500 for a half day (up to 6 hours), "
-            "$2,000 for a full day, $3,000 for a full day plus a half day, "
-            "and $3,500 for two full days. The team will ask about headcount, "
+            f"{PUBLISHED_PRICE_COPY} The team will ask about headcount, "
             "who serves any alcohol, security, the end time, and cleanup. "
             "This email does not book the date."
         )
     if decision.quotable:
         return (
-            "Published pricing is $1,500 for a half day (up to 6 hours), "
-            "$2,000 for a full day, $3,000 for a full day plus a half day, "
-            "and $3,500 for two full days. Half is due to book the date and "
-            "the rest is due before the event. There is no security deposit "
-            "and no upfront cleaning fee. This email does not book the date."
+            f"{PUBLISHED_PRICE_COPY} Half is due to book the date and "
+            "the rest is due before the event. There is no upfront cleaning "
+            "fee. This email does not book the date."
         )
     return ""
 
@@ -444,10 +621,15 @@ def _price_request(
         and end_clock is not None
     ):
         start, end = _span(event_date, start_clock, end_clock)
+        if is_late_saturday_past_midnight(start, end):
+            return None, None
         portion = portion_for_span(start, end)
         if portion is None:
             return None, None
-        return portion, PUBLISHED_CARD_CENTS[portion]
+        amount = cents_for_portion(portion)
+        if amount is None:
+            return None, None
+        return portion, amount
     return quote_duration(hours=hours, days=days)
 
 
@@ -523,13 +705,6 @@ def _alcohol_yes(alcohol: str, text: str) -> bool:
     return "open bar" in text
 
 
-_PORTION_TERM_KEYS = {
-    "half": "half_day_amount_cents",
-    "full": "full_day_amount_cents",
-    "full_plus_half": "full_plus_half_amount_cents",
-    "two_full": "two_full_days_amount_cents",
-}
-_PORTION_UNITS = {"half": 6, "full": 12, "full_plus_half": 18, "two_full": 24}
 
 
 def plan_uses_day_card(*, booking_unit: str, unit_amount_cents: int) -> bool:
@@ -564,6 +739,8 @@ def review_base_charge(
         billable = max(int(units or 0), int(minimum_units or 1))
         amount = billable * max(0, int(unit_amount_cents or 0))
         return billable, amount, "Venue rental", billable
+    if is_late_saturday_past_midnight(guest_starts_at, guest_ends_at):
+        raise ValueError(SATURDAY_PAST_MIDNIGHT_MESSAGE)
     portion = portion_for_span(guest_starts_at, guest_ends_at)
     if portion is None:
         portion = portion_for_hours(units)
@@ -572,17 +749,19 @@ def review_base_charge(
             "This length is not on the published card. The team will put "
             "together pricing."
         )
-    terms = dict(commercial_terms or {})
-    amount = int(terms.get(_PORTION_TERM_KEYS[portion]) or 0)
-    if amount <= 0:
-        amount = PUBLISHED_CARD_CENTS[portion]
-    return 1, amount, DAY_PORTION_LABELS[portion], _PORTION_UNITS[portion]
+    amount = cents_for_portion(portion, commercial_terms)
+    if amount is None or amount <= 0:
+        raise ValueError(
+            "This length is not on the published card. The team will put "
+            "together pricing."
+        )
+    return 1, amount, portion_label(portion), representative_units(portion)
 
 
 def remaining_balance_due(event_day: date, commercial: dict[str, Any] | None) -> date:
     """When the unpaid half is due.
 
-    The November 10 card says before the event, not seven days before. Older
+    The approved card says before the event, not seven days before. Older
     snapshots that recorded a day count keep that count. A snapshot that
     recorded neither falls back to seven days, which was the previous rule.
     """

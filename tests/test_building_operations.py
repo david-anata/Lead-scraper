@@ -521,6 +521,7 @@ class BuildingOperationsTests(unittest.TestCase):
                 }],
                 "commercial_terms": {
                     "half_day_amount_cents": 150000,
+                    "event_night_amount_cents": 150000,
                     "full_day_amount_cents": 200000,
                     "full_plus_half_amount_cents": 300000,
                     "two_full_days_amount_cents": 350000,
@@ -535,17 +536,18 @@ class BuildingOperationsTests(unittest.TestCase):
             },
         )
         self.assertEqual(day_portion_plan.status_code, 200, day_portion_plan.text)
-        for portion, expected_base in (
-            ("half", 150000),
-            ("full", 200000),
-            ("full_plus_half", 300000),
-            ("two_full", 350000),
+        for requested, returned, expected_base in (
+            ("half", "half", 150000),
+            ("event_night", "event_night", 150000),
+            ("full", "full", 200000),
+            ("full_plus_half", "f1+h1", 350000),
+            ("two_full", "f2+h0", 400000),
         ):
             response = self.client.post(
                 "/api/public/building/event-estimates",
                 json={
                     "offering_id": "arena-events",
-                    "day_portion": portion,
+                    "day_portion": requested,
                     "attendance": 50,
                     "addons": [],
                 },
@@ -553,7 +555,7 @@ class BuildingOperationsTests(unittest.TestCase):
             self.assertEqual(response.status_code, 200, response.text)
             estimate = response.json()["estimate"]
             self.assertEqual(estimate["booking_unit"], "day_portion")
-            self.assertEqual(estimate["day_portion"], portion)
+            self.assertEqual(estimate["day_portion"], returned)
             self.assertEqual(estimate["line_items"][0]["amount_cents"], expected_base)
             tax = (expected_base * 745 + 5000) // 10000
             self.assertEqual(estimate["estimated_tax_cents"], tax)
@@ -562,6 +564,41 @@ class BuildingOperationsTests(unittest.TestCase):
                 estimate["deposit_cents"],
                 ((expected_base + tax) * 5000 + 5000) // 10000,
             )
+
+        two_days = self.client.post(
+            "/api/public/building/event-estimates",
+            json={
+                "offering_id": "arena-events",
+                "units": 24,
+                "attendance": 40,
+                "addons": [],
+            },
+        )
+        self.assertEqual(two_days.status_code, 200, two_days.text)
+        two_day_estimate = two_days.json()["estimate"]
+        self.assertEqual(two_day_estimate["day_portion"], "f2+h0")
+        self.assertEqual(two_day_estimate["line_items"][0]["amount_cents"], 400000)
+        self.assertEqual(two_day_estimate["line_items"][0]["name"], "2 full days")
+
+        late_saturday = self.client.post(
+            "/api/public/building/event-estimates",
+            json={
+                "offering_id": "arena-events",
+                "day_portion": "full",
+                "attendance": 80,
+                "event_date": "2026-12-05",
+                "guest_start": "20:00",
+                "guest_end": "01:00",
+                "event_type": "Birthday party",
+            },
+        )
+        self.assertEqual(late_saturday.status_code, 200, late_saturday.text)
+        late = late_saturday.json()["estimate"]
+        self.assertFalse(late["quotable"])
+        self.assertIsNone(late["estimated_total_cents"])
+        self.assertIn("priced hourly", late["message"])
+        self.assertIn("quote that rate", late["message"])
+        self.assertNotIn("$", late["message"])
 
     def test_inquiry_requires_secret_consent_and_idempotency(self) -> None:
         payload = {

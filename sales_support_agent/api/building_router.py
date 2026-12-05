@@ -27,11 +27,14 @@ from sales_support_agent.services.building_launch_readiness import (
     sync_arena_effective_date_decision,
 )
 from sales_support_agent.services.building_event_policy import (
-    DAY_PORTION_LABELS as POLICY_DAY_PORTION_LABELS,
     LEGACY_HOURLY_RATE_CENTS,
-    PUBLISHED_CARD_CENTS,
+    cents_for_portion,
+    composition_of,
     evaluate_event_request,
+    normalize_portion,
     portion_for_hours,
+    portion_label,
+    representative_units,
 )
 from sales_support_agent.services.building_lead_intake import (
     advance_follow_up_sequence,
@@ -503,18 +506,11 @@ class RatePlanInput(BaseModel):
                 raise ValueError(
                     "Resolve blocking source conflicts before approving this rate plan."
                 )
-            day_portion_amounts = [
-                int((self.commercial_terms or {}).get(key) or 0)
-                for key in (
-                    "half_day_amount_cents",
-                    "full_day_amount_cents",
-                    "full_plus_half_amount_cents",
-                    "two_full_days_amount_cents",
-                )
-            ]
+            terms = dict(self.commercial_terms or {})
             has_day_portion_card = (
                 self.booking_unit == "day_portion"
-                and all(amount > 0 for amount in day_portion_amounts)
+                and int(terms.get("half_day_amount_cents") or 0) > 0
+                and int(terms.get("full_day_amount_cents") or 0) > 0
             )
             if self.unit_amount_cents <= 0 and not has_day_portion_card:
                 raise ValueError("An approved rate plan requires a positive unit price.")
@@ -557,10 +553,11 @@ class EventEstimateInput(BaseModel):
     def valid_day_portion(cls, value: str | None) -> str | None:
         if value is None or value == "":
             return None
-        allowed = {"half", "full", "full_plus_half", "two_full"}
-        if value not in allowed:
+        allowed = {"half", "event_night", "full", "full_plus_half", "two_full"}
+        if value not in allowed and re.fullmatch(r"f\d+\+h\d+", value) is None:
             raise ValueError(
-                "day_portion must be one of: half, full, full_plus_half, two_full."
+                "day_portion must be half, event_night, full, or a multi-day "
+                "count such as f2+h0."
             )
         return value
 
@@ -1678,23 +1675,6 @@ def upsert_rate_plan(
 
 
 
-DAY_PORTION_LABELS = dict(POLICY_DAY_PORTION_LABELS)
-
-DAY_PORTION_REPRESENTATIVE_UNITS = {
-    "half": 6,
-    "full": 12,
-    "full_plus_half": 18,
-    "two_full": 24,
-}
-
-DAY_PORTION_COMMERCIAL_KEYS = {
-    "half": "half_day_amount_cents",
-    "full": "full_day_amount_cents",
-    "full_plus_half": "full_plus_half_amount_cents",
-    "two_full": "two_full_days_amount_cents",
-}
-
-
 def _plan_uses_published_card(plan: BuildingRatePlan) -> bool:
     """True when this plan is the Arena day card or the retired $175 hourly card."""
 
@@ -1751,9 +1731,10 @@ def _resolve_day_portion_amount(
 ) -> tuple[str | None, int, int, str]:
     """Return (day_portion, billable_units, base_amount_cents, base_name).
 
-    Prefers explicit day_portion. For day_portion booking units without an
-    explicit portion, map representative hours to the Nov 5 2026 card.
-    Otherwise keep legacy hourly/event unit math.
+    Prefers an explicit day portion. A day-portion plan without one maps the
+    hour count onto the December 4, 2026 rates. Multi-day totals add the
+    full-day and half-day rates. Retired bundle amounts on the plan are not
+    used. Any other plan keeps units times its unit amount.
     """
 
     terms = dict(plan.commercial_terms_json or {})
@@ -1761,7 +1742,7 @@ def _resolve_day_portion_amount(
         plan.booking_unit == "hour"
         and int(plan.unit_amount_cents or 0) == LEGACY_HOURLY_RATE_CENTS
     )
-    resolved = day_portion
+    resolved = normalize_portion(day_portion)
     if resolved is None and uses_day_card and units is not None:
         resolved = portion_for_hours(units)
         if resolved is None:
@@ -1774,15 +1755,27 @@ def _resolve_day_portion_amount(
             )
 
     if resolved is not None:
-        key = DAY_PORTION_COMMERCIAL_KEYS[resolved]
-        amount = int(terms.get(key) or 0)
-        if amount <= 0:
-            amount = PUBLISHED_CARD_CENTS[resolved]
+        amount = cents_for_portion(resolved, terms)
+        if amount is None or amount <= 0:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "This length is not on the published card. The team will "
+                    "put together pricing."
+                ),
+            )
+        counts = composition_of(resolved)
+        if counts == (1, 0, 0):
+            resolved = "full"
+        elif counts == (0, 1, 0):
+            resolved = "half"
+        elif counts == (0, 0, 1):
+            resolved = "event_night"
         return (
             resolved,
-            DAY_PORTION_REPRESENTATIVE_UNITS[resolved],
+            representative_units(resolved),
             amount,
-            DAY_PORTION_LABELS[resolved],
+            portion_label(resolved),
         )
 
     if units is None:

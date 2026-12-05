@@ -16,8 +16,11 @@ from sales_support_agent.services.building_event_calendar import WEEKDAY_LABELS
 from sales_support_agent.services.building_event_policy import (
     DAY_PORTION_LABELS,
     PUBLISHED_CARD_CENTS,
+    PUBLISHED_PRICE_COPY,
     attendance_count,
+    cents_for_portion,
     evaluate_event_request,
+    portion_label,
 )
 from sales_support_agent.services.building_event_journey import (
     resolve_event_next_action,
@@ -955,6 +958,13 @@ def _day_portion_options(pricing: dict[str, Any], *, show_unquoted: bool) -> str
         rows.append(
             f'<option value="{key}"{mark}>{_esc(label)} · ${dollars:,.0f}</option>'
         )
+    if selected and selected not in DAY_PORTION_LABELS and selected != "unquoted":
+        amount = cents_for_portion(selected)
+        if amount:
+            rows.append(
+                f'<option value="{_esc(selected)}" selected>'
+                f'{_esc(portion_label(selected))} · ${amount / 100:,.0f}</option>'
+            )
     mark = " selected" if selected == "unquoted" else ""
     rows.append(f'<option value="unquoted"{mark}>No automatic price</option>')
     return "".join(rows)
@@ -1190,9 +1200,9 @@ def render_inquiry_workspace(
         f'<label>Security deposit<input name="security_deposit" inputmode="decimal" '
         f'value="{_money(pricing.get("security_deposit_cents"))}"></label>'
         "</div>"
-        '<p class="lead-price__note">Half day $1,500 (up to 6 hours), full day $2,000, '
-        'full day plus a half day $3,000, two full days $3,500. No hourly rate. '
-        'No upfront cleaning fee and no security deposit unless you record one for this lead. '
+        f'<p class="lead-price__note">{_esc(PUBLISHED_PRICE_COPY)} '
+        'No upfront cleaning fee unless you record one for this lead. '
+        'Record a security deposit here only as a manual exception. '
         '50% books the date. The rest is due before the event.</p>'
         f'<div class="lead-price__addons"><span>Add-ons</span>{addon_rows}</div>'
         '<div class="lead-price__grid">'
@@ -1489,17 +1499,34 @@ def render_inquiry_workspace(
             if (status) status.textContent = wrong;
             return;
           }}
-          const card = {{half: 150000, full: 200000, full_plus_half: 300000, two_full: 350000}};
-          let portionKey = portion;
-          if (!portionKey) {{
-            if (hours <= 0) portionKey = '';
-            else if (hours <= 6) portionKey = 'half';
-            else if (hours <= 12) portionKey = 'full';
-            else if (hours <= 18) portionKey = 'full_plus_half';
-            else if (hours <= 24) portionKey = 'two_full';
-            else portionKey = '';
-          }}
-          const venue = portionKey === 'unquoted' ? 0 : (card[portionKey] || 0);
+          const HALF = 150000;
+          const FULL = 200000;
+          const compose = (fullDays, halfDays) => fullDays * FULL + halfDays * HALF;
+          const fromPortion = (key) => {{
+            if (key === 'half' || key === 'event_night') return HALF;
+            if (key === 'full') return FULL;
+            if (key === 'full_plus_half') return compose(1, 1);
+            if (key === 'two_full') return compose(2, 0);
+            const match = /^f(\\d+)\\+h(\\d+)$/.exec(key);
+            if (match) return compose(Number(match[1]), Number(match[2]));
+            return null;
+          }};
+          const venueFromHours = (count) => {{
+            if (!count || count <= 0) return 0;
+            if (count <= 6) return HALF;
+            if (count <= 12) return FULL;
+            const fullDays = Math.floor(count / 12);
+            const remainder = count - fullDays * 12;
+            if (remainder <= 0) return compose(fullDays, 0);
+            if (remainder <= 6) return compose(fullDays, 1);
+            return compose(fullDays + 1, 0);
+          }};
+          let venue = 0;
+          if (portion === 'unquoted') venue = 0;
+          else if (portion) {{
+            const priced = fromPortion(portion);
+            venue = priced == null ? venueFromHours(hours) : priced;
+          }} else venue = venueFromHours(hours);
           const subtotal = venue + Math.max(0, cleaning) + addons;
           const discount = Math.min(Math.max(0, discountRaw), subtotal);
           const taxable = subtotal - discount;

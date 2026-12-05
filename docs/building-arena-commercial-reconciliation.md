@@ -7,15 +7,15 @@ CSRF-protected action requiring `building.pricing.manage` and the typed phrase
 
 ## Draft baseline
 
-Updated November 10, 2026:
+Updated December 4, 2026 at 8:35 PM Mountain Time:
 
 - 6,000 square feet and maximum public capacity 200
-- Half day (up to 6 hours) $1,500
+- Event night or half day (up to 6 hours) $1,500
 - Full day $2,000
-- Full day plus a half day $3,000
-- Two full days $3,500
-- No hourly rate
+- Additional days are $2,000 per full day plus $1,500 per extra half day or event night
 - No security deposit and no upfront cleaning fee
+- Custom deals may vary
+- Late Saturday events that run past midnight are priced hourly and quoted by staff
 - 50% books the date; the remaining 50% is due before the event
 - Full refund within 7 days of payment; after that the paid 50% is forfeited
 - Weekday business events are not auto-quoted

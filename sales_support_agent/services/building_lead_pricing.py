@@ -19,6 +19,7 @@ from sales_support_agent.services.building_event_policy import (
     DAY_PORTION_LABELS,
     LEGACY_HOURLY_RATE_CENTS,
     RESERVATION_PERCENT_BPS,
+    portion_label,
     quote_duration,
 )
 
@@ -60,7 +61,7 @@ def default_pricing(rate_plan: Optional[dict[str, Any]] = None) -> dict[str, Any
     portion, _amount = quote_duration(hours=hours)
     return {
         "rate_plan_id": str(plan.get("id") or ""),
-        "rate_plan_name": str(plan.get("name") or "November 2026 day rates"),
+        "rate_plan_name": str(plan.get("name") or "December 2026 day rates"),
         "currency": str(plan.get("currency") or "USD"),
         "pricing_model": "day_portion",
         "day_portion": portion or "half",
@@ -114,7 +115,7 @@ def venue_label(pricing: dict[str, Any]) -> str:
     _amount, portion = _venue_cents(pricing)
     if portion:
         hours = int(pricing.get("hours") or 0)
-        label = DAY_PORTION_LABELS[portion]
+        label = portion_label(portion)
         return f"{label} ({hours} hours)" if hours else label
     hours = int(pricing.get("hours") or 0)
     if str(pricing.get("pricing_model") or "") == "hourly" and hours:
@@ -178,9 +179,10 @@ def parse_pricing_form(form: Any, *, existing: dict[str, Any], actor: str) -> di
         pricing["pricing_model"] = "unquoted"
         pricing["day_portion"] = ""
         pricing["hourly_rate_cents"] = 0
-    elif portion in DAY_PORTION_LABELS:
+    elif portion in DAY_PORTION_LABELS or quote_duration(day_portion=portion)[0]:
+        resolved, _amount = quote_duration(day_portion=portion)
         pricing["pricing_model"] = "day_portion"
-        pricing["day_portion"] = portion
+        pricing["day_portion"] = resolved or portion
         pricing["hourly_rate_cents"] = 0
     else:
         resolved, _amount = quote_duration(hours=hours)

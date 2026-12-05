@@ -132,9 +132,10 @@ class BuildingCommercialReconciliationTests(unittest.TestCase):
         page = self.client.get("/admin/building")
         self.assertEqual(page.status_code, 200, page.text)
         for text in (
-            "Half day $1,500",
+            "Event night or half day",
             "full day $2,000",
-            "No hourly rate",
+            "priced hourly and quoted by staff",
+            "Custom deals may vary",
             "no security deposit",
             "no upfront cleaning fee",
             "Weekday business events are not auto-quoted",

@@ -150,11 +150,12 @@ class CustomerContractTests(unittest.TestCase):
 
     def test_it_matches_the_published_policies(self) -> None:
         for needle in (
-            "$1,500 for a half day",
+            "$1,500 for an event night or a half day",
             "$2,000 for a full day",
-            "$3,000 for a full day plus a half day",
-            "$3,500 for two full days",
-            "no hourly rate",
+            "$2,000 per full day",
+            "$1,500 per extra half day or event night",
+            "priced hourly and quoted by staff",
+            "Custom deals may vary",
             "no security deposit",
             "no upfront cleaning fee",
             "within 7 days of a payment",
@@ -266,10 +267,12 @@ class ArenaAgreementWebsiteAlignmentTests(unittest.TestCase):
 
     PUBLISHED = {
         "half day rate": "$1,500",
+        "event night": "event night",
         "full day rate": "$2,000",
-        "full plus half": "$3,000",
-        "two full days": "$3,500",
-        "no hourly rate": "no hourly rate",
+        "multi-day full days": "$2,000 per full day",
+        "multi-day half days": "$1,500 per extra half day",
+        "saturday hourly": "priced hourly and quoted by staff",
+        "custom deals": "Custom deals may vary",
         "no upfront cleaning fee": "no upfront cleaning fee",
         "50% to book the date": "50% of the venue rental",
         "no security deposit": "no security deposit",
