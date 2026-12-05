@@ -136,9 +136,9 @@ class TestFinanceRoleGate(unittest.TestCase):
     def test_finance_root_renders_money_brief(self) -> None:
         resp = _get_finances_response("/admin/finances", "finance")
         self.assertEqual(resp.status_code, 200)
-        self.assertIn("Your money brief", resp.text)
-        self.assertIn("Verified cash now", resp.text)
-        self.assertIn("Three honest possibilities", resp.text)
+        self.assertIn("Finances", resp.text)
+        self.assertIn("Every dollar in and out, newest first.", resp.text)
+        self.assertIn("Money in this week", resp.text)
         self.assertNotIn("Money queue", resp.text)
         self.assertNotIn("finance-recommendation-drawer", resp.text)
         self.assertNotIn("Payables (AP)", resp.text)

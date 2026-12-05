@@ -7,7 +7,7 @@ import logging
 import os
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Mapping
 from uuid import NAMESPACE_URL, uuid5
 
 from sqlalchemy import create_engine, inspect, select, text
@@ -106,6 +106,35 @@ def init_cashflow_db(db_url: str) -> None:
     logger.info("Cashflow DB initialized: %s", db_url.split("@")[-1][:40] if "@" in db_url else db_url[:40])
 
 
+def _hosted_data_role() -> bool:
+    """True when this process is Vercel and must not own the database schema.
+
+    The platform sets VERCEL at runtime. Also treat VERCEL_ENV and VERCEL_URL
+    as the same signal so a boot still skips DDL if only one of them is present.
+    """
+
+    return any(os.getenv(name) for name in ("VERCEL", "VERCEL_ENV", "VERCEL_URL"))
+
+
+def _schema_change_refused(exc: BaseException) -> bool:
+    message = str(exc).lower()
+    return "insufficientprivilege" in message or "permission denied" in message
+
+
+def _skip_postgres_schema_changes(engine: Any) -> None:
+    """Keep serving when this database role cannot change the schema."""
+
+    try:
+        _ensure_cash_register_columns(engine)
+        from sales_support_agent.services.cashflow.account_keys import (
+            backfill_plaid_account_keys,
+        )
+        backfill_plaid_account_keys(engine)
+    except Exception:
+        logger.error("Cash register columns were not added on this database")
+    logger.info("Skipping Postgres schema migrations in Vercel runtime")
+
+
 def init_database(session_factory: sessionmaker[Session]) -> None:
     from sales_support_agent.services.outbound_batches import ensure_tables as ensure_outbound_batch_schema
     from sales_support_agent.services.outbound_memory import ensure_outbound_schema
@@ -135,6 +164,15 @@ def init_database(session_factory: sessionmaker[Session]) -> None:
         ensure_outbound_batch_schema(engine, force=True)
         _ensure_outbound_enrich_tables(engine)
         _ensure_outbound_campaign_tables(engine)
+        remember_cash_event_columns(engine)
+        return
+
+    # Vercel's runtime credential can read and write rows, and it cannot own
+    # the schema. Decide that before listing tables: an empty table list must
+    # not fall through into CREATE TABLE on that role.
+    if _hosted_data_role():
+        _skip_postgres_schema_changes(engine)
+        remember_cash_event_columns(engine)
         return
 
     # Production deployments use a persistent Postgres database. Running
@@ -146,34 +184,40 @@ def init_database(session_factory: sessionmaker[Session]) -> None:
         connection.execute(text("SELECT 1"))
     inspector = inspect(engine)
     existing_postgres_tables = inspector.get_table_names()
-    if not existing_postgres_tables:
-        Base.metadata.create_all(bind=engine)
-    elif os.getenv("VERCEL"):
-        # Vercel's runtime credential is intentionally a data-access role, not
-        # the schema owner. The persistent database is migrated separately;
-        # attempting even no-op DDL here makes every serverless request crash.
-        logger.info("Skipping Postgres schema migrations in Vercel runtime")
-        return
-    _apply_postgres_compat_migrations(engine)
-    _ensure_building_tables(engine)
-    _ensure_building_columns(engine)
-    _ensure_finance_settlement_tables(engine)
-    _ensure_plaid_environment_column(engine)
-    ensure_finance_trust_schema(engine)
-    _backfill_legacy_settlements(engine)
-    _ensure_hr_tables(engine)
-    _ensure_content_tables(engine)
-    _ensure_hr_columns(engine)
-    _ensure_email_login_table(engine)
-    _repair_legacy_building_event_inquiries(session_factory)
-    ensure_job_lease_schema(engine)
-    ensure_website_ops_storage_schema(engine)
-    ensure_outbound_schema(engine)
-    ensure_outbound_settings_schema(engine, force=True)
-    ensure_outbound_batch_schema(engine, force=True)
-    _ensure_outbound_enrich_tables(engine)
-    _ensure_outbound_campaign_tables(engine)
-    _ensure_sales_call_tables(engine)
+    try:
+        if not existing_postgres_tables:
+            Base.metadata.create_all(bind=engine)
+        _apply_postgres_compat_migrations(engine)
+        _ensure_building_tables(engine)
+        _ensure_building_columns(engine)
+        _ensure_finance_settlement_tables(engine)
+        _ensure_plaid_environment_column(engine)
+        ensure_finance_trust_schema(engine)
+        _backfill_legacy_settlements(engine)
+        _ensure_hr_tables(engine)
+        _ensure_content_tables(engine)
+        _ensure_hr_columns(engine)
+        _ensure_email_login_table(engine)
+        _repair_legacy_building_event_inquiries(session_factory)
+        ensure_job_lease_schema(engine)
+        ensure_website_ops_storage_schema(engine)
+        ensure_outbound_schema(engine)
+        ensure_outbound_settings_schema(engine, force=True)
+        ensure_outbound_batch_schema(engine, force=True)
+        _ensure_outbound_enrich_tables(engine)
+        _ensure_outbound_campaign_tables(engine)
+        _ensure_sales_call_tables(engine)
+    except Exception as exc:
+        if not _schema_change_refused(exc):
+            raise
+        logger.error(
+            "Postgres schema migrations skipped after a permission error "
+            "(vercel=%s vercel_env=%s)",
+            bool(os.getenv("VERCEL")),
+            bool(os.getenv("VERCEL_ENV")),
+        )
+        _skip_postgres_schema_changes(engine)
+    remember_cash_event_columns(engine)
 
 
 def _ensure_sales_call_tables(engine: Any) -> None:
@@ -1008,6 +1052,62 @@ def _backfill_legacy_settlements(engine: Any) -> None:
             """), {"id": obligation_id, "status": status, "now": datetime.utcnow()})
 
 
+def _ensure_cash_register_columns(db_engine: Any) -> None:
+    """Add the account and certainty columns the cash register reads.
+
+    ``create_all`` does not alter an existing table. These columns are
+    nullable or defaulted so older rows keep working.
+    """
+    inspector = inspect(db_engine)
+    tables = set(inspector.get_table_names())
+    dialect = db_engine.dialect.name
+    if "cash_events" in tables:
+        if dialect == "postgresql":
+            with db_engine.begin() as connection:
+                connection.execute(text("""
+                    ALTER TABLE cash_events
+                        ADD COLUMN IF NOT EXISTS account_key VARCHAR(16),
+                        ADD COLUMN IF NOT EXISTS counterparty_account_key VARCHAR(16),
+                        ADD COLUMN IF NOT EXISTS certainty VARCHAR(16) NOT NULL DEFAULT '',
+                        ADD COLUMN IF NOT EXISTS origin VARCHAR(16) NOT NULL DEFAULT '',
+                        ADD COLUMN IF NOT EXISTS finbot_note TEXT NOT NULL DEFAULT '',
+                        ADD COLUMN IF NOT EXISTS pay_url TEXT NOT NULL DEFAULT ''
+                """))
+                connection.execute(text(
+                    "CREATE INDEX IF NOT EXISTS ix_cash_events_account_key ON cash_events(account_key)"
+                ))
+        elif dialect == "sqlite":
+            columns = {column["name"] for column in inspect(db_engine).get_columns("cash_events")}
+            statements = {
+                "account_key": "ALTER TABLE cash_events ADD COLUMN account_key VARCHAR(16)",
+                "counterparty_account_key": "ALTER TABLE cash_events ADD COLUMN counterparty_account_key VARCHAR(16)",
+                "certainty": "ALTER TABLE cash_events ADD COLUMN certainty VARCHAR(16) NOT NULL DEFAULT ''",
+                "origin": "ALTER TABLE cash_events ADD COLUMN origin VARCHAR(16) NOT NULL DEFAULT ''",
+                "finbot_note": "ALTER TABLE cash_events ADD COLUMN finbot_note TEXT NOT NULL DEFAULT ''",
+                "pay_url": "ALTER TABLE cash_events ADD COLUMN pay_url TEXT NOT NULL DEFAULT ''",
+            }
+            with db_engine.begin() as connection:
+                for column, statement in statements.items():
+                    if column not in columns:
+                        connection.execute(text(statement))
+                connection.execute(text(
+                    "CREATE INDEX IF NOT EXISTS ix_cash_events_account_key ON cash_events(account_key)"
+                ))
+    if "recurring_templates" in tables:
+        if dialect == "postgresql":
+            with db_engine.begin() as connection:
+                connection.execute(text(
+                    "ALTER TABLE recurring_templates ADD COLUMN IF NOT EXISTS account_key VARCHAR(16)"
+                ))
+        elif dialect == "sqlite":
+            columns = {column["name"] for column in inspect(db_engine).get_columns("recurring_templates")}
+            if "account_key" not in columns:
+                with db_engine.begin() as connection:
+                    connection.execute(text(
+                        "ALTER TABLE recurring_templates ADD COLUMN account_key VARCHAR(16)"
+                    ))
+
+
 def ensure_finance_trust_schema(target_engine: Any | None = None) -> None:
     """Install only additive Phase 0 Finance schema changes.
 
@@ -1043,6 +1143,12 @@ def ensure_finance_trust_schema(target_engine: Any | None = None) -> None:
         Base.metadata.create_all(bind=db_engine, tables=tables, checkfirst=True)
     _ensure_finance_paydown_columns(db_engine)
     _ensure_savings_review_columns(db_engine)
+    _ensure_cash_register_columns(db_engine)
+    try:
+        from sales_support_agent.services.cashflow.account_keys import backfill_plaid_account_keys
+        backfill_plaid_account_keys(db_engine)
+    except Exception:
+        logger.error("Plaid account-key backfill could not start")
 
     inspector = inspect(db_engine)
     if "cash_events" not in set(inspector.get_table_names()):
@@ -1182,6 +1288,12 @@ def _apply_sqlite_compat_migrations(engine: Any) -> None:
             "recurring_rule":        "ALTER TABLE cash_events ADD COLUMN recurring_rule VARCHAR(64) NOT NULL DEFAULT ''",
             "clickup_task_id":       "ALTER TABLE cash_events ADD COLUMN clickup_task_id VARCHAR(64) NOT NULL DEFAULT ''",
             "account_balance_cents": "ALTER TABLE cash_events ADD COLUMN account_balance_cents INTEGER",
+            "account_key":           "ALTER TABLE cash_events ADD COLUMN account_key VARCHAR(16)",
+            "counterparty_account_key": "ALTER TABLE cash_events ADD COLUMN counterparty_account_key VARCHAR(16)",
+            "certainty":             "ALTER TABLE cash_events ADD COLUMN certainty VARCHAR(16) NOT NULL DEFAULT ''",
+            "origin":                "ALTER TABLE cash_events ADD COLUMN origin VARCHAR(16) NOT NULL DEFAULT ''",
+            "finbot_note":           "ALTER TABLE cash_events ADD COLUMN finbot_note TEXT NOT NULL DEFAULT ''",
+            "pay_url":               "ALTER TABLE cash_events ADD COLUMN pay_url TEXT NOT NULL DEFAULT ''",
             "effective_date":        "ALTER TABLE cash_events ADD COLUMN effective_date DATETIME",
             "expected_date":         "ALTER TABLE cash_events ADD COLUMN expected_date DATETIME",
             "recurring_template_id": "ALTER TABLE cash_events ADD COLUMN recurring_template_id TEXT",
@@ -1202,6 +1314,7 @@ def _apply_sqlite_compat_migrations(engine: Any) -> None:
         # where create_all has already made it and SQLite has no IF NOT EXISTS.
         "recurring_templates": {
             "flexibility": "ALTER TABLE recurring_templates ADD COLUMN flexibility VARCHAR(32) NOT NULL DEFAULT 'unknown'",
+            "account_key": "ALTER TABLE recurring_templates ADD COLUMN account_key VARCHAR(16)",
         },
         "finance_action_audit": {
             "idempotency_key": "ALTER TABLE finance_action_audit ADD COLUMN idempotency_key VARCHAR(128)",
@@ -2432,6 +2545,153 @@ def upsert_cash_event(conn, event: dict) -> str:
     return result
 
 
+_OPTIONAL_CASH_COLUMNS = (
+    "account_key",
+    "counterparty_account_key",
+    "certainty",
+    "origin",
+    "finbot_note",
+    "pay_url",
+)
+_STASH_CASH_COLUMNS = (
+    "account_key",
+    "counterparty_account_key",
+    "certainty",
+    "pay_url",
+    "origin",
+)
+_CASH_EVENT_COLUMN_CACHE: dict[int, frozenset[str]] = {}
+
+
+def remember_cash_event_columns(engine: Any) -> frozenset[str]:
+    """Record the cash_events columns this process can see.
+
+    Called at startup. Later writes trust this list and do not name a column
+    the table does not have.
+    """
+    try:
+        names = frozenset(column["name"] for column in inspect(engine).get_columns("cash_events"))
+    except Exception:
+        logger.error("Could not read cash_events columns")
+        return frozenset()
+    if names:
+        _CASH_EVENT_COLUMN_CACHE[id(engine)] = names
+    return names
+
+
+def cash_event_columns(conn: Any) -> frozenset[str]:
+    """Columns on cash_events for this connection's engine."""
+    engine = getattr(conn, "engine", None) or get_engine()
+    cached = _CASH_EVENT_COLUMN_CACHE.get(id(engine))
+    if cached:
+        return cached
+    return remember_cash_event_columns(engine)
+
+
+def select_existing_cash_columns(conn: Any, columns: list[str]) -> list[str]:
+    """Drop additive cash-register columns the table does not have."""
+    present = cash_event_columns(conn)
+    optional = set(_OPTIONAL_CASH_COLUMNS)
+    chosen: list[str] = []
+    for name in columns:
+        if name in optional and name not in present:
+            continue
+        chosen.append(name)
+    return chosen
+
+
+def _notes_object(value: Any) -> dict[str, Any]:
+    if isinstance(value, dict):
+        return dict(value)
+    raw = str(value or "").strip()
+    if not raw.startswith("{"):
+        return {}
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError:
+        return {}
+    return dict(payload) if isinstance(payload, dict) else {}
+
+
+def merge_stashed_cash_fields(notes: Any, stash: dict[str, Any]) -> str:
+    """Keep register fields in the notes JSON when their columns are absent."""
+    document = _notes_object(notes)
+    if not document:
+        raw = str(notes or "").strip()
+        if raw and not raw.startswith("{"):
+            document["text"] = raw
+    for key, value in stash.items():
+        if value is None or value == "":
+            continue
+        if key == "finbot_note":
+            document["text"] = value
+        else:
+            document[key] = value
+    if not document:
+        return ""
+    if set(document) == {"text"} and isinstance(document.get("text"), str):
+        return str(document["text"])
+    return json.dumps(document)
+
+
+def overlay_stashed_cash_fields(row: Mapping[str, Any]) -> dict[str, Any]:
+    """Fill register fields from notes when the columns are empty or absent."""
+    out = dict(row)
+    document = _notes_object(out.get("notes"))
+    for key in _STASH_CASH_COLUMNS:
+        if not str(out.get(key) or "").strip() and str(document.get(key) or "").strip():
+            out[key] = document[key]
+    if not str(out.get("finbot_note") or "").strip() and str(document.get("text") or "").strip():
+        out["finbot_note"] = document["text"]
+    return out
+
+
+def _column_writable(name: str, present: frozenset[str]) -> bool:
+    if not present:
+        return name not in _OPTIONAL_CASH_COLUMNS
+    return name in present
+
+
+def update_cash_event_fields(
+    conn: Any,
+    event_id: str,
+    fields: Mapping[str, Any],
+    *,
+    source_limit: str = "",
+) -> None:
+    """Update one cash event, skipping columns this table does not have."""
+    present = cash_event_columns(conn)
+    assignments: list[str] = []
+    params: dict[str, Any] = {"id": event_id}
+    stash: dict[str, Any] = {}
+    notes = fields.get("notes")
+    for key, value in fields.items():
+        if key in {"id", "notes", "source_id"}:
+            continue
+        if key == "now":
+            params["updated_at"] = value
+            assignments.append("updated_at = :updated_at")
+            continue
+        if _column_writable(key, present):
+            params[key] = value
+            assignments.append(f"{key} = :{key}")
+        elif key in _STASH_CASH_COLUMNS or key == "finbot_note":
+            if value not in (None, ""):
+                stash[key] = value
+    if "notes" in present or not present:
+        params["notes"] = merge_stashed_cash_fields(notes, stash)
+        assignments.append("notes = :notes")
+    if not assignments:
+        return
+    where = "id = :id"
+    if source_limit == "finbot":
+        where += " AND source = 'finbot'"
+    conn.execute(
+        text(f"UPDATE cash_events SET {', '.join(assignments)} WHERE {where}"),
+        params,
+    )
+
+
 def insert_cash_event(conn, *, id, source, source_id, event_type, category,
                        subcategory="", description="", name="", vendor_or_customer="",
                        amount_cents=0, due_date=None, status="planned",
@@ -2443,32 +2703,21 @@ def insert_cash_event(conn, *, id, source, source_id, event_type, category,
                        source_status="", source_open_amount_cents=None,
                        source_updated_at=None, match_status="",
                        match_candidates_json=None,
+                       account_key=None, counterparty_account_key=None,
+                       certainty="", origin="", finbot_note="", pay_url="",
+                       include_pay_url=True,
                        created_at, updated_at):
-    """Single canonical INSERT for cash_events. Use this everywhere instead of inline SQL."""
+    """Single canonical INSERT for cash_events. Use this everywhere instead of inline SQL.
+
+    ``include_pay_url`` is false only for a retry after the database role
+    cannot see the additive ``pay_url`` column. The link is still stored in
+    ``notes`` by the caller.
+    """
     due_str = due_date.isoformat() if hasattr(due_date, "isoformat") else (str(due_date)[:10] if due_date else None)
-    conn.execute(text("""
-        INSERT INTO cash_events (
-            id, source, source_id, record_kind, event_type, category,
-            subcategory, description, name, vendor_or_customer,
-            amount_cents, due_date, status, confidence,
-            source_status, source_open_amount_cents, source_updated_at,
-            pay_priority, minimum_payment_cents, flexibility,
-            account_balance_cents, bank_transaction_type, bank_reference,
-            match_status, match_candidates_json,
-            notes, recurring_rule, clickup_task_id, friendly_name,
-            created_at, updated_at
-        ) VALUES (
-            :id, :source, :source_id, :record_kind, :event_type, :category,
-            :subcategory, :description, :name, :vendor_or_customer,
-            :amount_cents, :due_date, :status, :confidence,
-            :source_status, :source_open_amount_cents, :source_updated_at,
-            :pay_priority, :minimum_payment_cents, :flexibility,
-            :account_balance_cents, :bank_transaction_type, :bank_reference,
-            :match_status, :match_candidates_json,
-            :notes, :recurring_rule, :clickup_task_id, :friendly_name,
-            :created_at, :updated_at
-        )
-    """), {
+    present = set(cash_event_columns(conn))
+    if not include_pay_url:
+        present.discard("pay_url")
+    payload = {
         "id": id, "source": source, "source_id": source_id, "record_kind": record_kind,
         "event_type": event_type,
         "category": category, "subcategory": subcategory, "description": description,
@@ -2484,8 +2733,46 @@ def insert_cash_event(conn, *, id, source, source_id, event_type, category,
         "match_status": match_status,
         "match_candidates_json": json.dumps(match_candidates_json or []),
         "notes": notes, "recurring_rule": recurring_rule, "clickup_task_id": clickup_task_id,
-        "friendly_name": friendly_name, "created_at": created_at, "updated_at": updated_at,
-    })
+        "friendly_name": friendly_name,
+        "account_key": account_key, "counterparty_account_key": counterparty_account_key,
+        "certainty": certainty or "", "origin": origin or "", "finbot_note": finbot_note or "",
+        "pay_url": pay_url or "",
+        "created_at": created_at, "updated_at": updated_at,
+    }
+    optional: list[str] = []
+    stash: dict[str, Any] = {}
+    for name in _OPTIONAL_CASH_COLUMNS:
+        if name in present:
+            optional.append(name)
+        elif payload.get(name) not in (None, ""):
+            stash[name] = payload[name]
+    if stash:
+        payload["notes"] = merge_stashed_cash_fields(payload["notes"], stash)
+    extra_columns = "".join(f", {name}" for name in optional)
+    extra_values = "".join(f", :{name}" for name in optional)
+    conn.execute(text(f"""
+        INSERT INTO cash_events (
+            id, source, source_id, record_kind, event_type, category,
+            subcategory, description, name, vendor_or_customer,
+            amount_cents, due_date, status, confidence,
+            source_status, source_open_amount_cents, source_updated_at,
+            pay_priority, minimum_payment_cents, flexibility,
+            account_balance_cents, bank_transaction_type, bank_reference,
+            match_status, match_candidates_json,
+            notes, recurring_rule, clickup_task_id, friendly_name{extra_columns},
+            created_at, updated_at
+        ) VALUES (
+            :id, :source, :source_id, :record_kind, :event_type, :category,
+            :subcategory, :description, :name, :vendor_or_customer,
+            :amount_cents, :due_date, :status, :confidence,
+            :source_status, :source_open_amount_cents, :source_updated_at,
+            :pay_priority, :minimum_payment_cents, :flexibility,
+            :account_balance_cents, :bank_transaction_type, :bank_reference,
+            :match_status, :match_candidates_json,
+            :notes, :recurring_rule, :clickup_task_id, :friendly_name{extra_values},
+            :created_at, :updated_at
+        )
+    """), payload)
 
 
 # ---------------------------------------------------------------------------

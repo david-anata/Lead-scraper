@@ -2799,3 +2799,431 @@ input:focus, select:focus, textarea:focus {
   .finance-object-actions button { min-height: 44px; }
   .trim-review-link { display: inline-flex; align-items: center; }
 }
+
+/* Cash register — the Today list of every dollar in and out. */
+.cash-register {
+  display: grid;
+  gap: 14px;
+  max-width: 1040px;
+  margin-inline: auto;
+}
+
+.cash-register-asof {
+  margin-top: 10px;
+  color: var(--anata-ink-soft);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.cash-register-asof a {
+  font-weight: 700;
+  text-underline-offset: 3px;
+}
+
+.cash-register-quality {
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: 999px;
+  background: rgba(161, 98, 7, .12);
+  color: var(--warn);
+  font-family: "Montserrat", sans-serif;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: .04em;
+  align-self: center;
+}
+
+.cash-register-banner {
+  margin: 0;
+  padding: 14px 18px;
+  border-radius: 18px;
+  background: rgba(161, 98, 7, .1);
+  border: 1px solid rgba(161, 98, 7, .28);
+  color: var(--anata-ink);
+  line-height: 1.5;
+}
+
+.cash-register-strip {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.cash-register-metric-text {
+  font-size: 16px;
+  line-height: 1.35;
+  font-weight: 700;
+}
+
+.cash-register-week-help,
+.cash-register-range {
+  margin: 0;
+  color: var(--anata-ink-soft);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.cash-register-shortfall {
+  margin: 0;
+  padding: 14px 18px;
+  border-radius: 18px;
+  background: rgba(185, 28, 28, .08);
+  border: 1px solid rgba(185, 28, 28, .22);
+  color: var(--bad);
+  font-weight: 700;
+}
+
+.cash-register-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 14px 16px;
+}
+
+.cash-register-filters label {
+  display: grid;
+  gap: 6px;
+  min-width: min(100%, 220px);
+  color: var(--anata-ink);
+  font-family: "Montserrat", sans-serif;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+}
+
+.cash-register-filters select {
+  min-height: 44px;
+  width: 100%;
+  padding: 8px 12px;
+  border-radius: 14px;
+  border: 1px solid rgba(43, 54, 68, .16);
+  background: var(--anata-paper);
+  color: var(--anata-ink);
+  font-family: "Inter", "Segoe UI", sans-serif;
+  font-size: 15px;
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.cash-register-filters select:focus-visible,
+.cash-register-filters button:focus-visible,
+.cash-register-row:focus-visible {
+  outline: 2px solid var(--anata-sky-deep);
+  outline-offset: 2px;
+}
+
+.cash-register-filters .cash-register-range {
+  flex: 1 1 180px;
+  padding-bottom: 10px;
+}
+
+.cash-register-scroll {
+  overflow-x: auto;
+  border: 1px solid var(--anata-line);
+  border-radius: 28px;
+  background: var(--anata-paper);
+  box-shadow: 0 14px 32px var(--anata-shadow);
+}
+
+.cash-register-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  min-width: 760px;
+}
+
+.cash-register-table th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  padding: 14px 16px;
+  background: #f4f1ea;
+  color: var(--anata-ink-soft);
+  font-size: 11px;
+  letter-spacing: .08em;
+  border-bottom: 1px solid var(--anata-line);
+}
+
+.cash-register-table th.is-money,
+.cash-register-table td.cash-register-money {
+  text-align: right;
+}
+
+.cash-register-table th {
+  padding: 8px 10px;
+}
+
+.cash-register-table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--anata-line);
+  vertical-align: top;
+  line-height: 1.35;
+  font-size: 14px;
+}
+
+.cash-register-panel {
+  border: 1px solid var(--anata-line);
+  border-radius: 16px;
+  padding: 12px 14px;
+  background: var(--anata-paper, #fffdf9);
+}
+
+.cash-register-panel h2,
+.cash-register-panel summary {
+  font-family: "Montserrat", sans-serif;
+  font-size: 15px;
+  font-weight: 700;
+  margin: 0;
+}
+
+.cash-register-panel p,
+.cash-register-panel li {
+  margin: 6px 0 0;
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+.cash-register-panel ul {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.cash-register-panel li,
+.cash-register-add,
+.cash-register-plan-offer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: center;
+}
+
+.cash-register-panel button,
+.cash-register-plan-offer button {
+  border: 0;
+  background: transparent;
+  color: var(--anata-sky-deep);
+  font: 700 12px/1.2 "Montserrat", sans-serif;
+  cursor: pointer;
+  padding: 0;
+}
+
+.cash-register-add {
+  margin-top: 10px;
+}
+
+.cash-register-add input {
+  min-height: 36px;
+  border: 1px solid var(--anata-line);
+  border-radius: 8px;
+  padding: 4px 8px;
+}
+
+.cash-register-plan-offer {
+  margin-top: 4px;
+}
+
+.cash-register-actions {
+  margin-top: 6px;
+}
+
+.cash-register-actions summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--anata-sky-deep);
+}
+
+.cash-register-actions div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: end;
+  margin-top: 8px;
+}
+
+.cash-register-actions form,
+.cash-register-actions a,
+.cash-register-action-muted {
+  font-size: 12px;
+}
+
+.cash-register-actions button,
+.cash-register-toast button {
+  border: 0;
+  background: transparent;
+  color: var(--anata-sky-deep);
+  font: 700 12px/1.2 "Montserrat", sans-serif;
+  cursor: pointer;
+  padding: 0;
+}
+
+.cash-register-actions input {
+  min-height: 36px;
+  border: 1px solid var(--anata-line);
+  border-radius: 8px;
+  padding: 4px 8px;
+}
+
+.cash-register-toast {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 80;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 12px 16px;
+  border-radius: 14px;
+  background: var(--anata-ink);
+  color: #fff;
+  box-shadow: 0 12px 28px rgba(43, 54, 68, .2);
+}
+
+@media (min-width: 701px) {
+  .cash-register-actions { display: none; }
+  .cash-register-row:hover .cash-register-actions,
+  .cash-register-row:focus-within .cash-register-actions { display: block; }
+}
+
+.cash-register-money {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+  white-space: nowrap;
+  font-weight: 700;
+}
+
+.cash-register-money.is-in { color: var(--good); }
+.cash-register-money.is-out { color: var(--bad); }
+.cash-register-money.is-zero { color: var(--anata-ink); font-weight: 600; }
+
+.cash-register-row.is-planned { opacity: .55; }
+.cash-register-row:hover td,
+.cash-register-row:focus-visible td { background: rgba(191, 168, 137, .16); }
+.cash-register-payee { display: block; font-weight: 600; }
+.cash-register-account { white-space: nowrap; }
+.cash-register-note {
+  display: block;
+  margin-top: 4px;
+  color: var(--anata-ink-soft);
+  font-size: 13px;
+}
+
+.cash-register-today td,
+.cash-register-flag td {
+  padding: 16px 18px;
+  font-family: "Montserrat", sans-serif;
+  font-weight: 800;
+  letter-spacing: .01em;
+}
+
+.cash-register-today td {
+  background: rgba(133, 187, 218, .28);
+  color: var(--anata-ink);
+  text-align: center;
+}
+
+.cash-register-flag td {
+  background: rgba(185, 28, 28, .1);
+  color: var(--bad);
+}
+
+.cash-register-flag-inner {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  align-items: center;
+}
+
+.cash-register-flag-balance {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.cash-register-empty {
+  padding: 36px 28px;
+  border-radius: 28px;
+  background: var(--anata-paper);
+  border: 1px solid var(--anata-line);
+  box-shadow: 0 14px 32px var(--anata-shadow);
+  display: grid;
+  gap: 10px;
+  justify-items: start;
+}
+
+.cash-register-empty h2 { font-size: 22px; }
+.cash-register-empty p { color: var(--anata-ink-soft); line-height: 1.5; max-width: 46ch; }
+
+.cash-register-skeleton td { padding: 16px; }
+.cash-register-skeleton span {
+  display: block;
+  height: 14px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #f4f1ea, #fffdf9, #f4f1ea);
+}
+
+@media (max-width: 1100px) {
+  .cash-register-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 700px) {
+  .cash-register-quality { justify-self: start; }
+  .cash-register-filters label,
+  .cash-register-filters .btn { flex: 1 1 100%; }
+  .cash-register-scroll {
+    overflow: visible;
+    background: transparent;
+    border: 0;
+    box-shadow: none;
+  }
+  .cash-register-table { min-width: 0; }
+  .cash-register-table thead { display: none; }
+  .cash-register-table,
+  .cash-register-table tbody,
+  .cash-register-table tr,
+  .cash-register-table td { display: block; width: auto; }
+  .cash-register-row {
+    margin: 0 0 12px;
+    padding: 8px 4px 10px;
+    border: 1px solid var(--anata-line);
+    border-radius: 20px;
+    background: var(--anata-paper);
+  }
+  .cash-register-row td {
+    display: flex;
+    justify-content: space-between;
+    gap: 16px;
+    align-items: baseline;
+    padding: 8px 12px;
+    border-bottom: 0;
+    text-align: right;
+  }
+  .cash-register-row td::before {
+    content: attr(data-label);
+    flex: 0 0 auto;
+    color: var(--anata-ink-soft);
+    font-family: "Montserrat", sans-serif;
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: .06em;
+    text-transform: uppercase;
+    text-align: left;
+  }
+  .cash-register-value { max-width: 68%; text-align: right; }
+  .cash-register-account { white-space: normal; }
+  .cash-register-note { text-align: right; }
+  .cash-register-today,
+  .cash-register-flag { margin: 0 0 12px; border-radius: 18px; overflow: hidden; }
+  .cash-register-today td,
+  .cash-register-flag td { display: block; text-align: left; }
+  .cash-register-flag-inner { display: grid; justify-content: start; }
+  .cash-register-today td::before,
+  .cash-register-flag td::before { content: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cash-register-skeleton span { background: #f4f1ea; }
+}

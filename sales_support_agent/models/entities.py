@@ -512,6 +512,16 @@ class CashEvent(Base):
     bank_transaction_type: Mapped[str] = mapped_column(String(32), default="")  # Card|Retail ACH|Check|POS
     bank_reference: Mapped[str] = mapped_column(String(128), default="")
 
+    # Which account this dollar hits. Null until a feed or Fin Bot assigns one.
+    account_key: Mapped[Optional[str]] = mapped_column(String(16), nullable=True, index=True)
+    counterparty_account_key: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+    # certain | likely | maybe. Blank on older rows; the register infers from confidence.
+    certainty: Mapped[str] = mapped_column(String(16), default="", server_default="")
+    # recurring | manual | inferred | qbo | plaid. Blank when unknown.
+    origin: Mapped[str] = mapped_column(String(16), default="", server_default="")
+    finbot_note: Mapped[str] = mapped_column(Text, default="", server_default="")
+    pay_url: Mapped[str] = mapped_column(Text, default="", server_default="")
+
     # Notes
     notes: Mapped[str] = mapped_column(Text, default="")
 
@@ -1143,6 +1153,8 @@ class RecurringTemplate(Base):
     amount_cents: Mapped[int] = mapped_column(Integer, default=0)
     confidence: Mapped[str] = mapped_column(String(16), default="estimated")
     notes: Mapped[str] = mapped_column(Text, default="")
+    # Account the generated occurrences should land in (MACU, CITI, WISE, …).
+    account_key: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
     # Rent is paid in pieces across the month, so the occurrences this template
     # generates have to say so or the first part-payment leaves the bill looking
     # overdue. Mirrors CashEvent.flexibility.

@@ -272,6 +272,10 @@ def create_app() -> FastAPI:
     app.include_router(router)
     app.include_router(auth_router)
     app.include_router(cashflow_router)
+    from sales_support_agent.api.finance_planned_items_router import (
+        router as finance_planned_items_router,
+    )
+    app.include_router(finance_planned_items_router)
     app.include_router(plaid_webhook_router)
     # OAuth is public by Intuit requirement, while the Finance settings page remains access-controlled.
     app.include_router(qbo_auth_router, prefix="/admin/finances/qbo")

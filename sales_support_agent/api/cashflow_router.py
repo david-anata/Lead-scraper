@@ -45,7 +45,10 @@ from sales_support_agent.services.cashflow.money_brief import (
     render_accounts_page,
     render_calculation_page,
     render_cash_plan_page,
-    render_money_brief_page,
+)
+from sales_support_agent.services.cashflow.cash_register import (
+    load_cash_register,
+    render_cash_register_page,
 )
 from sales_support_agent.services.cashflow.cash_calendar import (
     load_cash_calendar,
@@ -463,7 +466,13 @@ async def cashflow_health(request: Request):
 
 @router.get("", response_class=HTMLResponse)
 @router.get("/", response_class=HTMLResponse)
-async def finance_overview(request: Request, flash: str = ""):
+async def finance_overview(
+    request: Request,
+    flash: str = "",
+    account: str = "all",
+    show: str = "all",
+    undo: str = "",
+):
     # Ensure future recurring events exist — runs fast after first call
     # (subsequent calls just verify existing rows and return quickly).
     async def _expand():
@@ -498,9 +507,144 @@ async def finance_overview(request: Request, flash: str = ""):
             _forecast_logger.warning("[overview] background Plaid refresh failed: %s", exc)
     asyncio.create_task(_refresh_stale_plaid())
     brief, cache_hit = await _load_request_finance_brief(request)
-    response = HTMLResponse(render_money_brief_page(brief, flash=flash))
+    register = await asyncio.to_thread(load_cash_register, account=account, show=show)
+    register["csrf_token"] = finance_csrf_token(get_current_user(request))
+    register["undo_token"] = undo
+    register["account"] = account or register.get("account")
+    register["show"] = show or register.get("show")
+    response = HTMLResponse(render_cash_register_page(register, flash=flash))
     response.headers["X-Finance-Brief-Cache"] = "hit" if cache_hit else "miss"
     return response
+
+
+def _register_return(account: str, show: str, message: str, undo: str = "") -> RedirectResponse:
+    from urllib.parse import urlencode
+
+    query = {"flash": f"ok:{message}", "account": account or "all", "show": show or "all"}
+    if undo:
+        query["undo"] = undo
+    return RedirectResponse(f"/admin/finances?{urlencode(query)}", status_code=303)
+
+
+def _signed_undo(request: Request, previous: dict[str, str]) -> str:
+    from sales_support_agent.services.admin_auth import create_signed_state_token
+
+    settings = getattr(request.app.state, "agent_settings", None) or request.app.state.settings
+    secret = str(getattr(settings, "admin_session_secret", "") or "")
+    return create_signed_state_token(secret, previous)
+
+
+@router.post("/register/{event_id}", dependencies=[Depends(require_finance_write_security)])
+async def finance_register_action(
+    request: Request,
+    event_id: str,
+    action: str = Form(...),
+    amount: str = Form(""),
+    due_date: str = Form(""),
+    note: str = Form(""),
+    payee: str = Form(""),
+    pay_url: str = Form(""),
+    cadence: str = Form(""),
+    account: str = Form("all"),
+    show: str = Form("all"),
+):
+    """Change one planned row. Posted bank rows are left alone."""
+    from decimal import Decimal, ROUND_HALF_UP
+
+    from sales_support_agent.services.cashflow.register_actions import (
+        RegisterActionError,
+        apply_register_action,
+    )
+
+    def signed_cents(raw: str) -> int:
+        text = str(raw or "").replace("$", "").replace(",", "").strip()
+        negative = text.startswith("-") or text.startswith("−")
+        text = text.lstrip("-−")
+        cents = int((Decimal(text) * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+        return -cents if negative else cents
+
+    plan_actions = {"add", "suggest_add", "suggest_dismiss", "plan_once", "plan_repeat"}
+    try:
+        cents = signed_cents(amount) if str(amount or "").strip() else None
+        if action in {"add", "suggest_add"} and cents is not None and cents > 0:
+            cents = -cents
+        if action in plan_actions:
+            from sales_support_agent.services.cashflow.register_plan import apply_plan_action
+
+            await asyncio.to_thread(
+                apply_plan_action,
+                event_id,
+                action=action,
+                payee=payee,
+                amount_cents=cents,
+                due_date=due_date,
+                pay_url=pay_url,
+                cadence=cadence,
+                note=note,
+            )
+            previous = None
+        else:
+            previous = await asyncio.to_thread(
+                apply_register_action,
+                event_id,
+                action=action,
+                amount_cents=cents,
+                due_date=due_date,
+                note=note,
+                pay_url=pay_url if action == "edit" else None,
+            )
+    except (RegisterActionError, Exception) as exc:
+        if isinstance(exc, RegisterActionError):
+            return _register_return(account, show, exc.detail)
+        logger.exception("Register action failed")
+        return _register_return(account, show, "That change could not be saved.")
+    labels = {
+        "paid": "Marked paid.",
+        "skipped": "Skipped.",
+        "edit": "Updated.",
+        "note": "Note saved.",
+        "add": "Added to the plan.",
+        "suggest_add": "Added to the plan.",
+        "suggest_dismiss": "Dismissed.",
+        "plan_once": "Added to the plan.",
+        "plan_repeat": "Added as a repeating bill.",
+    }
+    undo = "" if previous is None else _signed_undo(request, previous)
+    return _register_return(account, show, labels.get(action, "Saved."), undo)
+
+
+@router.post("/register-undo", dependencies=[Depends(require_finance_write_security)])
+async def finance_register_undo(
+    request: Request,
+    undo: str = Form(...),
+    account: str = Form("all"),
+    show: str = Form("all"),
+):
+    """Put a planned row back the way it was before the last list action."""
+    from sales_support_agent.services.admin_auth import read_signed_state_token
+    from sales_support_agent.services.cashflow.register_actions import (
+        RegisterActionError,
+        apply_register_action,
+    )
+
+    settings = getattr(request.app.state, "agent_settings", None) or request.app.state.settings
+    secret = str(getattr(settings, "admin_session_secret", "") or "")
+    previous = read_signed_state_token(secret, undo)
+    if not previous or not previous.get("id"):
+        return _register_return(account, show, "That undo expired.")
+    try:
+        await asyncio.to_thread(
+            apply_register_action,
+            previous["id"],
+            action="undo",
+            amount_cents=int(previous.get("amount_cents") or 0),
+            due_date=previous.get("due_date") or "",
+            note=previous.get("note") or "",
+            status=previous.get("status") or "planned",
+        )
+    except RegisterActionError as exc:
+        return _register_return(account, show, exc.detail)
+    return _register_return(account, show, "Undone.")
 
 
 @router.get("/plan", response_class=HTMLResponse)
