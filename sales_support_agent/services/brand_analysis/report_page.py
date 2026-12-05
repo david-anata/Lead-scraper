@@ -197,10 +197,11 @@ def render_brand_analysis_page(*, runs: list, user: Optional[dict] = None,
         f'<option value="{k}">{_esc(v)}</option>' for k, v in CATEGORY_LABELS.items()
     )
     body = f"""
-      <span class="eyebrow">Executive · Brand Analysis</span>
-      <h1>Brand Analysis<span style="color:var(--light-blue)">.</span></h1>
-      <p class="muted">Upload a brand's financial exports: P&amp;L, Balance Sheet, Trial Balance, GL, and prior-year files. The system returns an executive acquisition report. .xlsx, .xls, .csv and .pdf are accepted.</p>
+      <span class="eyebrow">Executive · Brand Analysis – Acquisition</span>
+      <h1>Brand Analysis – Acquisition</h1>
+      <p class="muted">Screen brands Anata could acquire: revenue, margin, channel risk and fit.</p>
       {flash_html}
+      {'<p class="muted">No acquisition targets analyzed yet. Add a brand to start screening.</p>' if not runs else ''}
       <div style="display:flex;align-items:center;gap:12px;background:#f0f4ff;border:1px solid #c7d7f8;border-radius:8px;padding:12px 16px;margin-bottom:18px">
         <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#1d4ed8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><line x1="9" y1="15" x2="15" y2="15"/></svg>
         <div style="flex:1;min-width:0">
@@ -215,7 +216,7 @@ def render_brand_analysis_page(*, runs: list, user: Optional[dict] = None,
       <form method="post" action="/admin/executive/brand-analysis/run" enctype="multipart/form-data">
         <div class="drop">
           <strong>Upload financial statements and exports</strong>
-          <div class="muted">Upload one or many at once.</div>
+          <div class="muted">Upload one or many at once. .xlsx, .xls, .csv and .pdf are accepted.</div>
           <input type="file" name="files" multiple accept=".xlsx,.xls,.csv,.pdf">
         </div>
         <div class="grid2">
@@ -247,7 +248,7 @@ def render_brand_analysis_page(*, runs: list, user: Optional[dict] = None,
         </div>
       </form>
     """
-    return _doc("Brand Analysis", body, user=user)
+    return _doc("Brand Analysis – Acquisition", body, user=user)
 
 
 _OVERRIDE_INPUTS = (
@@ -333,7 +334,7 @@ def _social_fields(*, email_list_size: object = "", social_urls: str = "",
         </details>"""
 
 
-def _history_table(runs: list, *, heading: str = "", empty: str = "No analyses yet.") -> str:
+def _history_table(runs: list, *, heading: str = "", empty: str = "No acquisition targets analyzed yet. Add a brand to start screening.") -> str:
     head = f"<h2>{_esc(heading)}</h2>" if heading else ""
     if not runs:
         return head + f'<p class="muted">{_esc(empty)}</p>'
@@ -902,11 +903,11 @@ def render_pipeline_page(runs: list, *, user: Optional[dict] = None) -> str:
         empty_body = """
           <style>.shell{max-width:none!important;padding:20px 28px!important}
           .workspace{border-radius:12px!important}</style>
-          <span class="eyebrow">Executive &middot; Brand Analysis</span>
+          <span class="eyebrow">Executive &middot; Brand Analysis – Acquisition</span>
           <h1>Pipeline</h1>
-          <p class="muted">No analyses yet. <a href="/admin/executive/brand-analysis">Run your first analysis &rarr;</a></p>
+          <p class="muted">No acquisition targets analyzed yet. Add a brand to start screening. <a href="/admin/executive/brand-analysis">Run your first analysis &rarr;</a></p>
         """
-        return _doc("Brand Analysis — Pipeline", empty_body, user=user)
+        return _doc("Brand Analysis – Acquisition – Pipeline", empty_body, user=user)
 
     total = len(runs)
     rows_html = ""
@@ -1203,7 +1204,7 @@ def render_pipeline_page(runs: list, *, user: Optional[dict] = None) -> str:
 
       <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px">
         <div>
-          <span class="eyebrow">Executive &middot; Brand Analysis</span>
+          <span class="eyebrow">Executive &middot; Brand Analysis – Acquisition</span>
           <h1 style="margin-top:8px;margin-bottom:0">Pipeline</h1>
         </div>
         <a class="btn btn--ghost" href="/admin/executive/brand-analysis">&larr; Start new analysis</a>
@@ -1788,7 +1789,7 @@ def render_pipeline_page(runs: list, *, user: Optional[dict] = None) -> str:
         }}
       </script>
     """
-    return _doc("Brand Analysis — Pipeline", body, user=user)
+    return _doc("Brand Analysis – Acquisition – Pipeline", body, user=user)
 
 
 # ---------------------------------------------------------------------------
@@ -1797,7 +1798,7 @@ def render_pipeline_page(runs: list, *, user: Optional[dict] = None) -> str:
 
 
 def render_report(report: BrandReport, *, report_id: str = "", user: Optional[dict] = None) -> str:
-    return _doc(f"Brand Analysis — {report.brand}", _report_body(report, report_id=report_id), user=user)
+    return _doc(f"Brand Analysis – Acquisition – {report.brand}", _report_body(report, report_id=report_id), user=user)
 
 
 def render_admin_view(report: BrandReport, *, report_id: str, share_html: str,
@@ -1826,7 +1827,7 @@ def render_admin_view(report: BrandReport, *, report_id: str, share_html: str,
         {copy_btn}
         <a class="btn btn--ghost" href="/admin/executive/brand-analysis/{report_id}/edit">Edit &amp; rerun</a>
         <a class="btn btn--ghost" href="/admin/executive/brand-analysis/{report_id}/download">Download .docx</a>
-        <a class="btn btn--ghost" href="/admin/executive/brand-analysis">← Brand Analysis</a>
+        <a class="btn btn--ghost" href="/admin/executive/brand-analysis">← Brand Analysis – Acquisition</a>
       </div>
       <iframe class="share-frame" srcdoc="{srcdoc}" title="Investor brief preview"></iframe>
       <script>
@@ -1838,7 +1839,7 @@ def render_admin_view(report: BrandReport, *, report_id: str, share_html: str,
         }});
       </script>
     """
-    return _doc(f"Brand Analysis — {report.brand}", body, user=user)
+    return _doc(f"Brand Analysis – Acquisition – {report.brand}", body, user=user)
 
 
 def render_edit_page(row: dict, report: Optional[BrandReport] = None, *,
@@ -1871,7 +1872,7 @@ def render_edit_page(row: dict, report: Optional[BrandReport] = None, *,
         </div>"""
 
     body = f"""
-      <span class="eyebrow">Executive · Brand Analysis</span>
+      <span class="eyebrow">Executive · Brand Analysis – Acquisition</span>
       <h1>Edit &amp; rerun — {_esc(row.get("brand") or "Brand")}</h1>
       <p class="muted">Manage the attached files, add context, then rerun. The analysis updates in place and your existing share link stays live.</p>
       {flash_html}
@@ -1951,7 +1952,7 @@ def render_edit_page(row: dict, report: Optional[BrandReport] = None, *,
       </script>
       {_version_history(versions)}
     """
-    return _doc("Edit — Brand Analysis", body, user=user)
+    return _doc("Edit – Brand Analysis – Acquisition", body, user=user)
 
 
 def _report_body(r: BrandReport, *, report_id: str = "") -> str:
@@ -1968,7 +1969,7 @@ def _report_body(r: BrandReport, *, report_id: str = "") -> str:
       <span class="eyebrow">Executive Acquisition Report</span>
       <h1>{_esc(r.brand)}</h1>
       <p class="muted">Category: {_esc(CATEGORY_LABELS.get(r.category, r.category))} · Detected: {_esc(detected)} · Periods: {periods}{(' · Prepared ' + _esc(r.prepared_date)) if r.prepared_date else ''}</p>
-      <div class="btn-row">{dl}<a class="btn btn--ghost" href="/admin/executive/brand-analysis">← Brand Analysis</a></div>
+      <div class="btn-row">{dl}<a class="btn btn--ghost" href="/admin/executive/brand-analysis">← Brand Analysis – Acquisition</a></div>
 
       <!-- 0. Grade banner -->
       <div class="grade-banner" style="background:{color}">
@@ -2381,7 +2382,7 @@ def render_discover_page(
         results_html += "</div>"
 
     body = f"""
-      <span class="eyebrow">Executive · Brand Analysis</span>
+      <span class="eyebrow">Executive · Brand Analysis – Acquisition</span>
       <h1>Deal Discovery</h1>
       <p class="muted">Scan BizBuySell and Flippa for Amazon FBA acquisitions and qualify them against Ascend's criteria.</p>
       <a class="btn btn--ghost" href="/admin/executive/brand-analysis/pipeline">← Pipeline</a>
@@ -2413,4 +2414,4 @@ def render_discover_page(
 
       {results_html}
     """
-    return _doc("Deal Discovery — Brand Analysis", body, user=user)
+    return _doc("Deal Discovery – Brand Analysis – Acquisition", body, user=user)
