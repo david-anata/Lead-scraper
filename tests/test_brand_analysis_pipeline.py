@@ -270,7 +270,31 @@ class PipelineEndpoints(unittest.TestCase):
 class RenderPipelinePage(unittest.TestCase):
     def test_empty_state(self) -> None:
         html = render_pipeline_page([], user=None)
-        self.assertIn("No analyses yet", html)
+        self.assertIn("No acquisition targets analyzed yet. Add a brand to start screening.", html)
+        self.assertIn('href="/admin/executive/brand-analysis"', html)
+        self.assertNotIn("No analyses yet", html)
+
+    def test_acquisition_landing_copy_and_upload_contract(self) -> None:
+        from sales_support_agent.services.brand_analysis.report_page import render_brand_analysis_page
+
+        page = render_brand_analysis_page(runs=[])
+        self.assertIn("<h1>Brand Analysis – Acquisition</h1>", page)
+        self.assertIn("<title>agent | Brand Analysis – Acquisition</title>", page)
+        self.assertIn("Screen brands Anata could acquire: revenue, margin, channel risk and fit.", page)
+        self.assertIn("Upload one or many at once. .xlsx, .xls, .csv and .pdf are accepted.", page)
+        self.assertIn("No acquisition targets analyzed yet. Add a brand to start screening.", page)
+        self.assertIn('action="/admin/executive/brand-analysis/run"', page)
+        self.assertIn('accept=".xlsx,.xls,.csv,.pdf"', page)
+        self.assertIn("Generate acquisition report", page)
+
+    def test_acquisition_nav_and_pipeline_chrome(self) -> None:
+        from sales_support_agent.services.admin_nav import render_agent_nav
+
+        nav = render_agent_nav("brand_analysis", executive_section="brand_analysis")
+        self.assertIn('href="/admin/executive/brand-analysis">Brand Analysis – Acquisition</a>', nav)
+        page = render_pipeline_page([self._make_pipeline_row()])
+        self.assertIn("Executive &middot; Brand Analysis – Acquisition", page)
+        self.assertNotIn("No acquisition targets analyzed yet", page)
 
     def _make_pipeline_row(self, brand: str = "TestBrand") -> dict:
         return {
