@@ -1767,6 +1767,8 @@ def _resolve_day_portion_amount(
         counts = composition_of(resolved)
         if counts == (1, 0, 0):
             resolved = "full"
+        elif counts == (2, 0, 0):
+            resolved = "two_full"
         elif counts == (0, 1, 0):
             resolved = "half"
         elif counts == (0, 0, 1):

@@ -52,9 +52,10 @@ only to this booking and sets no rate for any future one. Where no discount is
 shown, the amount reads zero and the subtotal equals the quote total.
 
 The current owner-approved commercial baseline, approved December 4, 2026 at
-8:35 PM Mountain Time, is $1,500 for an event night or a half day (up to 6
-hours) and $2,000 for a full day. Additional days are $2,000 per full day plus
-$1,500 per extra half day or event night. There is no security deposit and no
+8:35 PM Mountain Time and confirmed at 9:11 PM Mountain Time, is $1,500 for an
+event night or a half day (up to 6 hours) and $2,000 for a full day. After the
+first two full days, each further day is $2,000 per full day plus $1,500 per
+extra half day or event night. There is no security deposit and no
 upfront cleaning fee. Custom deals may vary. Late Saturday events that run
 past midnight are priced hourly and quoted by staff. Weekday business events
 are not priced from this card; the team puts that pricing together and can

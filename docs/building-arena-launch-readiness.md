@@ -56,9 +56,10 @@ treated as rate-plan terms.
 Predeploy now creates one private Arena commercial draft only when the canonical
 Arena catalog exists and no rate plan of any state exists. It preserves every
 existing operator plan, then refreshes the named Arena commercial draft to the
-December 4, 2026 card, approved at 8:35 PM Mountain Time. That card is an event
-night or half day (up to 6 hours) at $1,500 and a full day at $2,000. Additional
-days are $2,000 per full day plus $1,500 per extra half day or event night.
+December 4, 2026 card, approved at 8:35 PM Mountain Time and confirmed at
+9:11 PM Mountain Time. That card is an event night or half day (up to 6 hours)
+at $1,500, a full day at $2,000, and two full days at $3,500. Each full day
+after those two is $2,000, and each extra half day or event night is $1,500.
 There is no security deposit and no upfront cleaning fee. Custom deals may vary.
 Late Saturday events that run past midnight are priced hourly and quoted by
 staff. 50% books the date and the rest is due before the event. Weekday business

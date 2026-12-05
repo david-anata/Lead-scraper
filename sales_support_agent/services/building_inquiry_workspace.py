@@ -1501,12 +1501,16 @@ def render_inquiry_workspace(
           }}
           const HALF = 150000;
           const FULL = 200000;
-          const compose = (fullDays, halfDays) => fullDays * FULL + halfDays * HALF;
+          const TWO_FULL = 350000;
+          const compose = (fullDays, halfDays) => {{
+            if (fullDays >= 2) return TWO_FULL + (fullDays - 2) * FULL + halfDays * HALF;
+            return fullDays * FULL + halfDays * HALF;
+          }};
           const fromPortion = (key) => {{
             if (key === 'half' || key === 'event_night') return HALF;
             if (key === 'full') return FULL;
+            if (key === 'two_full') return TWO_FULL;
             if (key === 'full_plus_half') return compose(1, 1);
-            if (key === 'two_full') return compose(2, 0);
             const match = /^f(\\d+)\\+h(\\d+)$/.exec(key);
             if (match) return compose(Number(match[1]), Number(match[2]));
             return null;

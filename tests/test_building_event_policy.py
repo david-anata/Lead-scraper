@@ -31,19 +31,24 @@ class PublishedCardTests(unittest.TestCase):
         self.assertEqual(quote_duration(day_portion="event_night"), ("event_night", 150_000))
         self.assertEqual(quote_duration(hours=8), ("full", FULL_DAY_CENTS))
         self.assertEqual(quote_duration(hours=18), ("f1+h1", 350_000))
-        self.assertEqual(quote_duration(hours=24), ("f2+h0", 400_000))
-        self.assertEqual(quote_duration(hours=30), ("f2+h1", 550_000))
+        self.assertEqual(quote_duration(hours=24), ("two_full", 350_000))
+        self.assertEqual(quote_duration(hours=30), ("f2+h1", 500_000))
+        self.assertEqual(quote_duration(hours=36), ("f3+h0", 550_000))
 
     def test_day_counts_match_the_card(self) -> None:
         self.assertEqual(quote_duration(days=0.5), ("half", 150_000))
         self.assertEqual(quote_duration(days=1), ("full", 200_000))
         self.assertEqual(quote_duration(days=1.5), ("f1+h1", 350_000))
-        self.assertEqual(quote_duration(days=2), ("f2+h0", 400_000))
-        self.assertEqual(quote_duration(days=2.5), ("f2+h1", 550_000))
+        self.assertEqual(quote_duration(days=2), ("two_full", 350_000))
+        self.assertEqual(quote_duration(days=2.5), ("f2+h1", 500_000))
+        self.assertEqual(quote_duration(days=3), ("f3+h0", 550_000))
 
     def test_retired_bundle_names_use_the_sum_not_the_old_discount(self) -> None:
         self.assertEqual(quote_duration(day_portion="full_plus_half"), ("f1+h1", 350_000))
-        self.assertEqual(quote_duration(day_portion="two_full"), ("f2+h0", 400_000))
+        portion, amount = quote_duration(day_portion="two_full")
+        self.assertEqual((portion, amount), ("two_full", 350_000))
+        from sales_support_agent.services.building_event_policy import portion_label
+        self.assertEqual(portion_label(portion), "Two full days")
 
     def test_one_calendar_day_longer_than_six_hours_is_a_full_day(self) -> None:
         """Saturday 8:00 AM to midnight is one day, not a day and a half."""
@@ -92,8 +97,8 @@ class PublishedCardTests(unittest.TestCase):
         )
         # A same-day window prices the clocks, not the bare hour count.
         self.assertEqual(decision.venue_cents, FULL_DAY_CENTS)
-        self.assertEqual(quote_duration(hours=24)[1], 400_000)
-        self.assertEqual(quote_duration(days=2)[1], 400_000)
+        self.assertEqual(quote_duration(hours=24)[1], 350_000)
+        self.assertEqual(quote_duration(days=2)[1], 350_000)
 
     def test_a_late_saturday_past_midnight_is_hourly_and_unpriced(self) -> None:
         decision = evaluate_event_request(
@@ -264,8 +269,8 @@ class ReviewAndBillingFixesTests(unittest.TestCase):
             guest_ends_at=end,
             units=48,
         )
-        self.assertEqual(amount, 400_000)
-        self.assertIn("2 full days", name)
+        self.assertEqual(amount, 350_000)
+        self.assertEqual(name, "Two full days")
 
     def test_a_late_saturday_hold_is_not_given_an_hourly_dollar_rate(self) -> None:
         start = datetime(2026, 12, 5, 20, 0, tzinfo=MOUNTAIN)
