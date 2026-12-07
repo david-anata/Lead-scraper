@@ -2652,6 +2652,24 @@ def _column_writable(name: str, present: frozenset[str]) -> bool:
     return name in present
 
 
+def _calendar_date_text(value: Any) -> str | None:
+    """A calendar date as YYYY-MM-DD, with no time and no timezone.
+
+    A date-only planned item must not be stored as a zoned midnight. That
+    midnight reads back as the previous day in America/Denver.
+    """
+    if value is None or value == "":
+        return None
+    if isinstance(value, datetime):
+        return value.date().isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    text_value = str(value).strip()
+    if not text_value:
+        return None
+    return text_value[:10]
+
+
 def update_cash_event_fields(
     conn: Any,
     event_id: str,
@@ -2672,6 +2690,8 @@ def update_cash_event_fields(
             params["updated_at"] = value
             assignments.append("updated_at = :updated_at")
             continue
+        if key == "due_date":
+            value = _calendar_date_text(value)
         if _column_writable(key, present):
             params[key] = value
             assignments.append(f"{key} = :{key}")
@@ -2713,7 +2733,7 @@ def insert_cash_event(conn, *, id, source, source_id, event_type, category,
     cannot see the additive ``pay_url`` column. The link is still stored in
     ``notes`` by the caller.
     """
-    due_str = due_date.isoformat() if hasattr(due_date, "isoformat") else (str(due_date)[:10] if due_date else None)
+    due_str = _calendar_date_text(due_date)
     present = set(cash_event_columns(conn))
     if not include_pay_url:
         present.discard("pay_url")

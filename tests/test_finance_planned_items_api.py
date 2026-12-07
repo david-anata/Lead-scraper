@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 import pytest
 from fastapi import FastAPI
@@ -95,6 +95,104 @@ def test_upsert_is_idempotent_and_stores_signed_cents(books) -> None:
             "SELECT COUNT(*) FROM cash_events WHERE source = 'finbot' AND source_id = :source_id"
         ), {"source_id": "finbot:fora:2026-12-07"}).scalar_one()
     assert count == 1
+
+
+def test_put_date_comes_back_as_the_same_calendar_day(books) -> None:
+    client = _client()
+    headers = {"X-Internal-Api-Key": KEY}
+    saved = client.put(
+        "/api/internal/finance/planned-items/finbot:date-check",
+        json=_item(date="2026-12-07", payee="Date check"),
+        headers=headers,
+    )
+    assert saved.status_code == 200
+    assert saved.json()["date"] == "2026-12-07"
+    with books.begin() as connection:
+        stored = connection.execute(text(
+            "SELECT due_date FROM cash_events WHERE source = 'finbot' AND source_id = 'finbot:date-check'"
+        )).scalar_one()
+        assert str(stored)[:10] == "2026-12-07"
+        connection.execute(text(
+            """
+            UPDATE cash_events
+            SET due_date = '2026-12-07 00:00:00+00:00'
+            WHERE source = 'finbot' AND source_id = 'finbot:date-check'
+            """
+        ))
+    listed = client.get(
+        "/api/internal/finance/planned-items",
+        params={"from": "2026-12-01", "to": "2026-12-31"},
+        headers=headers,
+    )
+    assert listed.status_code == 200
+    match = [item for item in listed.json()["items"] if item["source_id"] == "finbot:date-check"]
+    assert match[0]["date"] == "2026-12-07"
+    from sales_support_agent.services.cashflow.cash_register import denver_date
+
+    evening = datetime(2026, 12, 7, 6, 30, tzinfo=timezone.utc)
+    assert denver_date(evening) == date(2026, 12, 6)
+
+
+def test_delete_planned_item_requires_the_same_internal_key(books, monkeypatch) -> None:
+    client = _client()
+    headers = {"X-Internal-Api-Key": KEY}
+    assert client.delete("/api/internal/finance/planned-items/finbot:remove-me").status_code == 401
+    created = client.put(
+        "/api/internal/finance/planned-items/finbot:remove-me",
+        json=_item(date="2026-12-07", payee="Remove me"),
+        headers=headers,
+    )
+    assert created.status_code == 200
+    removed = client.delete(
+        "/api/internal/finance/planned-items/finbot:remove-me",
+        headers=headers,
+    )
+    assert removed.status_code == 200
+    assert removed.json()["deleted"] is True
+    listed = client.get(
+        "/api/internal/finance/planned-items",
+        params={"from": "2026-12-01", "to": "2026-12-31"},
+        headers=headers,
+    )
+    assert all(item["source_id"] != "finbot:remove-me" for item in listed.json()["items"])
+    assert client.delete(
+        "/api/internal/finance/planned-items/finbot:remove-me",
+        headers=headers,
+    ).status_code == 404
+    monkeypatch.setenv("FINBOT_INTERNAL_API_KEY", "finbot-only-key")
+    finbot = _client()
+    created_again = finbot.put(
+        "/api/internal/finance/planned-items/finbot:remove-me",
+        json=_item(date="2026-12-07", payee="Remove me"),
+        headers={"X-Internal-Api-Key": "finbot-only-key"},
+    )
+    assert created_again.status_code == 200
+    assert finbot.delete(
+        "/api/internal/finance/planned-items/finbot:remove-me",
+        headers={"X-Internal-Api-Key": "finbot-only-key"},
+    ).status_code == 200
+    now = datetime.now(timezone.utc)
+    with books.begin() as connection:
+        insert_cash_event(
+            connection,
+            id="bank-locked-delete",
+            source="plaid",
+            source_id="bank-locked-delete",
+            record_kind="transaction",
+            event_type="outflow",
+            category="software",
+            name="AWS",
+            amount_cents=2900,
+            due_date="2026-12-02",
+            status="posted",
+            confidence="confirmed",
+            created_at=now,
+            updated_at=now,
+        )
+    assert client.delete(
+        "/api/internal/finance/planned-items/bank-locked-delete",
+        headers=headers,
+    ).status_code == 409
 
 
 def test_done_and_skipped_map_to_paid_and_cancelled(books) -> None:

@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 from sales_support_agent.services.cashflow.planned_items import (
     PlannedItemError,
     batch_upsert_planned_items,
+    delete_planned_item,
     list_planned_items,
     upsert_planned_item,
 )
@@ -109,6 +110,20 @@ def post_planned_items_batch(
             body.idempotency_key,
             [item.model_dump() for item in body.items],
         )
+    except PlannedItemError as exc:
+        _raise_planned(exc)
+
+
+@router.delete("/planned-items/{source_id:path}")
+def delete_planned_item_route(
+    source_id: str,
+    request: Request,
+    x_internal_api_key: Optional[str] = Header(default=None),
+) -> dict:
+    """Remove one Fin Bot planned row. The same key as the other planned-item routes."""
+    _require_internal_key(request, x_internal_api_key)
+    try:
+        return delete_planned_item(source_id)
     except PlannedItemError as exc:
         _raise_planned(exc)
 

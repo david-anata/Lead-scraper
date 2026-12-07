@@ -447,6 +447,49 @@ def upsert_planned_item(source_id: str, payload: dict[str, Any]) -> dict[str, An
     return saved
 
 
+def delete_planned_item(source_id: str) -> dict[str, Any]:
+    """Remove one Fin Bot planned row. Bank and accounting rows stay."""
+    source_id = str(source_id or "").strip()
+    if not source_id or len(source_id) > 255:
+        raise PlannedItemError(422, "source_id is required.")
+    from sales_support_agent.models.database import get_engine
+
+    with get_engine().begin() as connection:
+        owners = connection.execute(
+            text(
+                """
+                SELECT id, source
+                FROM cash_events
+                WHERE source_id = :source_id
+                """
+            ),
+            {"source_id": source_id},
+        ).fetchall()
+        owned = [dict(row._mapping) for row in owners]
+        if any(str(row.get("source") or "") in PROTECTED_SOURCES for row in owned):
+            raise PlannedItemError(
+                409,
+                "This id belongs to a bank or accounting feed and cannot be changed here.",
+            )
+        existing = next((row for row in owned if row.get("source") == "finbot"), None)
+        if existing is None:
+            raise PlannedItemError(404, "Planned item not found.")
+        event_id = str(existing["id"])
+        connection.execute(
+            text("DELETE FROM cash_events WHERE id = :id AND source = 'finbot'"),
+            {"id": event_id},
+        )
+        _audit(
+            connection,
+            action="finbot_delete",
+            entity_id=event_id,
+            evidence={"source_id": source_id},
+            idempotency_key=f"finbot-delete:{uuid4().hex}"[:128],
+        )
+    logger.info("finbot planned item deleted %s", source_id)
+    return {"source_id": source_id, "deleted": True}
+
+
 def _batch_storage_key(idempotency_key: str) -> str:
     token = f"finbot-batch:{idempotency_key.strip()}"
     if len(token) <= 128:

@@ -42,15 +42,33 @@ HORIZON_DAYS = 30
 STALE_AFTER_DAYS = 3
 
 
+def _calendar_midnight(moment: datetime) -> bool:
+    """True when this timestamp is a calendar date stored at midnight.
+
+    Postgres keeps due_date as a timestamp. A date-only write lands at
+    midnight. Converting that midnight from UTC into Denver moves it to
+    the previous evening, so the calendar date would come back a day early.
+    """
+    return (
+        moment.hour == 0
+        and moment.minute == 0
+        and moment.second == 0
+        and moment.microsecond == 0
+    )
+
+
 def denver_date(value: Any) -> Optional[date]:
     """Calendar date in America/Denver.
 
-    A date-only value is already a business date. A timestamp is converted,
-    so a late Sunday evening in UTC does not land on Monday in Denver.
+    A date-only value, including one stored at midnight, stays that calendar
+    date. A timestamp with a time of day is converted, so a late Sunday
+    evening in UTC does not land on Monday in Denver.
     """
     if value is None or value == "":
         return None
     if isinstance(value, datetime):
+        if _calendar_midnight(value):
+            return value.date()
         moment = value if value.tzinfo else value.replace(tzinfo=timezone.utc)
         return moment.astimezone(FINANCE_TIMEZONE).date()
     if isinstance(value, date):
@@ -63,6 +81,8 @@ def denver_date(value: Any) -> Optional[date]:
         except ValueError:
             parsed = None
         if parsed is not None:
+            if _calendar_midnight(parsed):
+                return parsed.date()
             if parsed.tzinfo is None:
                 parsed = parsed.replace(tzinfo=timezone.utc)
             return parsed.astimezone(FINANCE_TIMEZONE).date()
