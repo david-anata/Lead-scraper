@@ -161,13 +161,21 @@ def content_control_room(
     request: Request,
     user: dict = Depends(CONTENT_VIEW),
 ) -> HTMLResponse:
-    """Render the canonical Content Operations control room."""
+    """Render the existing Content performance review with its selected range."""
+
+    try:
+        days = int(request.query_params.get("days", "30"))
+        if days not in {7, 30, 90}:
+            raise ValueError
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Choose Last 7 days, Last 30 days, or Last 90 days.")
 
     with session_scope(request.app.state.session_factory) as session:
         page = render_content_control_room(
             session,
             request.app.state.settings,
             user=user,
+            days=days,
         )
     return HTMLResponse(page)
 

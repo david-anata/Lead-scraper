@@ -775,7 +775,8 @@ def refresh_retained_indexing_inventory(
     return refreshed, notes
 
 
-def fetch_ga4_snapshot(settings: Any, urls: list[str]) -> tuple[dict[str, dict[str, Any]], list[str]]:
+def fetch_ga4_snapshot(settings: Any, urls: list[str], *, start_date: date | None = None,
+                       end_date: date | None = None, include_duration: bool = False) -> tuple[dict[str, dict[str, Any]], list[str]]:
     config = analytics_config_from_settings(settings)
     project_name = _service_account_project_name(config.service_account_json)
     if not config.service_account_json:
@@ -788,13 +789,17 @@ def fetch_ga4_snapshot(settings: Any, urls: list[str]) -> tuple[dict[str, dict[s
     except Exception as exc:  # pragma: no cover - exercised via env in production
         return {}, [f"GA4 unavailable: {exc}"]
 
+    date_range = {"startDate": start_date.isoformat() if start_date else f"{config.lookback_days}daysAgo",
+                  "endDate": end_date.isoformat() if end_date else "yesterday"}
+    metric_names = ["sessions", "engagedSessions"] + (["averageSessionDuration"] if include_duration else [])
+    landing_dimension = "landingPage" if include_duration else "landingPagePlusQueryString"
     response = requests.post(
         f"https://analyticsdata.googleapis.com/v1beta/properties/{config.ga4_property_id}:runReport",
         headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
         json={
-            "dateRanges": [{"startDate": f"{config.lookback_days}daysAgo", "endDate": "yesterday"}],
-            "dimensions": [{"name": "landingPagePlusQueryString"}],
-            "metrics": [{"name": "sessions"}, {"name": "engagedSessions"}],
+            "dateRanges": [date_range],
+            "dimensions": [{"name": landing_dimension}],
+            "metrics": [{"name": name} for name in metric_names],
             "limit": 250,
         },
         timeout=30,
@@ -806,8 +811,8 @@ def fetch_ga4_snapshot(settings: Any, urls: list[str]) -> tuple[dict[str, dict[s
         f"https://analyticsdata.googleapis.com/v1beta/properties/{config.ga4_property_id}:runReport",
         headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
         json={
-            "dateRanges": [{"startDate": f"{config.lookback_days}daysAgo", "endDate": "yesterday"}],
-            "dimensions": [{"name": "landingPagePlusQueryString"}],
+            "dateRanges": [date_range],
+            "dimensions": [{"name": landing_dimension}],
             "metrics": [{"name": "eventCount"}],
             "dimensionFilter": {
                 "filter": {
@@ -821,6 +826,14 @@ def fetch_ga4_snapshot(settings: Any, urls: list[str]) -> tuple[dict[str, dict[s
     )
     if not lead_response.ok:
         return {}, [_ga4_failure_note(lead_response, config.ga4_property_id, str(project_name))]
+
+    if include_duration:
+        for payload in (response.json(), lead_response.json()):
+            metadata = payload.get("metadata") or {}
+            if metadata.get("timeZone") != "America/Denver":
+                return {}, ["GA4 reporting timezone does not establish the selected Denver calendar window."]
+            if metadata.get("dataLossFromOtherRow") or metadata.get("subjectToThresholding") or metadata.get("dataTruncationReasons"):
+                return {}, ["GA4 returned restricted or incomplete reporting evidence."]
 
     monitored_paths = {_path_from_url(url): _normalize_url(url) for url in urls}
     metrics_by_url: dict[str, dict[str, Any]] = {}
@@ -844,6 +857,15 @@ def fetch_ga4_snapshot(settings: Any, urls: list[str]) -> tuple[dict[str, dict[s
             "primary_lead_event": config.primary_lead_event,
             "trust_status": "partial",
         }
+        if include_duration:
+            metrics_by_url[url]["sessions"] = (
+                float(metrics[0]["value"]) if metrics[0].get("value") is not None else None
+            )
+            metrics_by_url[url]["average_session_duration"] = (
+                float(metrics[2]["value"]) if len(metrics) > 2 and metrics[2].get("value") is not None else None
+            )
+            # An omitted event row is not an explicit zero for this page.
+            metrics_by_url[url]["lead_conversions"] = None
     for row in lead_response.json().get("rows", []):
         dimensions = row.get("dimensionValues") or []
         metrics = row.get("metricValues") or []
@@ -865,12 +887,20 @@ def fetch_ga4_snapshot(settings: Any, urls: list[str]) -> tuple[dict[str, dict[s
                 "trust_status": "partial",
             },
         )
-        metrics_by_url[url]["lead_conversions"] = float(metrics[0].get("value", 0) or 0)
+        if include_duration and "average_session_duration" not in metrics_by_url[url]:
+            metrics_by_url[url].update(sessions=None, engaged_sessions=None, average_session_duration=None)
+        metrics_by_url[url]["lead_conversions"] = (
+            float(metrics[0]["value"]) if metrics[0].get("value") is not None else None
+        ) if include_duration else float(metrics[0].get("value", 0) or 0)
     for value in metrics_by_url.values():
         sessions = float(value.get("sessions", 0) or 0)
         lead_conversions = float(value.get("lead_conversions", 0) or 0)
         value["lead_conversion_rate"] = (lead_conversions / sessions) if sessions else 0.0
         value["trust_status"] = "trusted" if lead_conversions > 0 else ("partial" if sessions > 0 else "missing")
+        if include_duration:
+            # Successful reads establish source trust even when the source
+            # explicitly reports zero. Missing dimensions/metrics remain null.
+            value["trust_status"] = "trusted"
     return metrics_by_url, []
 
 
