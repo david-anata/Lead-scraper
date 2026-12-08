@@ -165,8 +165,8 @@ def content_performance_data(session: Session, settings: Any, *, days: int = 30,
                           reach=reach, engagement=engagement, action=action, copy=copy))
     top = ranked[:5]
     # Never repeat a piece in both highlights when fewer than ten exist.
-    bottom = sorted(ranked[max(5, len(ranked)-5):],
-                    key=lambda r: (r['rank_score'], -r['published_at'].timestamp(), r['title'].casefold(), r['id']))
+    bottom = sorted(ranked[5:],
+                    key=lambda r: (r['rank_score'], -r['published_at'].timestamp(), r['title'].casefold(), r['id']))[:5]
     return dict(days=days, start=start, end=end, cards=cards, ranked=ranked, top=top, bottom=bottom,
                 unavailable=[r for r in rows if r not in ranked], published_count=len(rows))
 

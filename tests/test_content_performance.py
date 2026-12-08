@@ -140,6 +140,14 @@ def test_bottom_highlight_ties_keep_most_recent_then_title(db):
     assert [row['id'] for row in data(db)['bottom']]==['alpha','beta','old']
 
 
+def test_bottom_highlight_ties_select_first_five_by_title_not_tail_of_descending_list(db):
+    for index in range(5):
+        pub=publication(db,f'winner{index}');observation(db,pub,{'clicks':100+index})
+    for index in range(7):
+        pub=publication(db,f'low{index}');observation(db,pub,{'clicks':1})
+    assert [row['id'] for row in data(db)['bottom']]==[f'low{index}' for index in range(5)]
+
+
 def test_ingestion_preserves_actual_counts_and_calibration_score(db):
     pub=publication(db,'ingest');start,end=review.review_window(30,NOW)
     row=record_performance_observation(db,publication_id=pub.id,platform=pub.channel,
