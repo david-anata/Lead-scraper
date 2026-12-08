@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import html
 from types import SimpleNamespace
 
 from fastapi import FastAPI
@@ -198,13 +199,15 @@ def test_control_room_uses_canonical_structure_and_truthful_empty_state() -> Non
     }
     with session_scope(factory) as session:
         page = render_content_control_room(session, _settings(), user=user)
+    page = html.unescape(page)
     assert 'class="app-container app-page content-page"' in page
-    assert "Content Control Room" in page
-    assert "Source-to-growth production line" in page
-    assert "Videos ready for blog review" in page
-    assert "No content runs yet" in page
-    assert "Developer-only MCP access is not counted as production-ready." in page
-    assert "The Six C's" in page
+    assert "Content performance" in page
+    assert "How published blog and social posts performed." in page
+    assert "No published content has metrics for this range yet." in page
+    assert "X isn't connected for performance yet." in page
+    assert "TikTok isn't connected for performance yet." in page
+    assert "Source-to-growth production line" not in page
+    assert "Review and publish to" not in page
 
 
 def test_content_routes_require_trusted_key_and_render_for_authorized_user() -> None:
@@ -224,6 +227,12 @@ def test_content_routes_require_trusted_key_and_render_for_authorized_user() -> 
     client = TestClient(app)
 
     assert client.get("/admin/content").status_code == 200
+    for days in (7, 30, 90):
+        response = client.get(f"/admin/content?days={days}")
+        assert response.status_code == 200
+        assert f'href="/admin/content?days={days}" aria-current="page"' in response.text
+    assert client.get("/admin/content?days=8").status_code == 400
+    assert client.get("/admin/content?days=invalid").status_code == 400
     assert client.get("/admin/api/content/status").json()["status"] == "needs_review"
     assert (
         client.post(

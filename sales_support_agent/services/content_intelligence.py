@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import uuid4
@@ -75,6 +76,13 @@ def record_performance_observation(
     if window_ended_at <= window_started_at:
         raise ValueError("Performance observation window is invalid.")
     cleaned = {key: metrics.get(key) for key in SCORE_FIELDS if key in metrics}
+    for key in ("impressions", "engagement", "clicks"):
+        value = metrics.get(key)
+        if value is not None and not isinstance(value, bool):
+            number = float(value)
+            if not math.isfinite(number) or number < 0:
+                raise ValueError("Performance counts must be finite and nonnegative.")
+            cleaned[key] = number
     cleaned["selection_score"] = normalized_performance_score(cleaned)
     row = ContentPerformanceObservation(
         id=uuid4().hex,
