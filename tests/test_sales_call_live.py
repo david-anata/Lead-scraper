@@ -427,6 +427,75 @@ class LiveRouteTests(unittest.TestCase):
         gmail.create_draft.assert_not_called()
         comment = clickup.create_task_comment.call_args.args[1]
         self.assertIn("did not finish", comment)
+        self.assertTrue(steps["clickup"]["meetingOnly"])
+
+    def test_recovered_analysis_updates_clickup_without_a_second_task(self) -> None:
+        tid = self._tracker()
+        live = self._go_live(tid)
+        self._post_lines(live["sessionId"], live["token"], [
+            {"speaker": "prospect", "text": "Our ACoS is way too high.", "startMs": 0, "endMs": 2000},
+        ])
+        created = {"id": "task1", "url": "https://app.clickup.com/t/task1", "name": "Acme Socks", "custom_fields": []}
+        clickup = MagicMock()
+        clickup.get_tasks.side_effect = [[], [created]]
+        clickup.create_task.return_value = created
+        gmail = MagicMock()
+        analysis = {
+            "outcome": "lost",
+            "pitch": "none",
+            "prospect": "Acme Socks",
+            "notes": {"summary": "They are staying with their agency."},
+            "email": {"subject": "Thanks", "body": "Thanks for the time."},
+        }
+        with patch("sales_support_agent.api.call_script_router._clickup_client", return_value=clickup), \
+             patch("sales_support_agent.api.call_script_router._gmail_client", return_value=gmail):
+            failed = self.client.post(
+                f"/admin/sales/call/{tid}/after-call",
+                json={"analysisFailed": True, "analysis": {}, "offer": "none"},
+            ).json()
+            recovered = self.client.post(
+                f"/admin/sales/call/{tid}/after-call",
+                json={"analysis": analysis, "offer": "none"},
+            ).json()
+        self.assertTrue(failed["steps"]["clickup"]["meetingOnly"])
+        self.assertEqual(recovered["steps"]["clickup"]["status"], "lost")
+        self.assertFalse(recovered["steps"]["clickup"].get("meetingOnly"))
+        self.assertEqual(clickup.create_task.call_count, 1)
+        clickup.update_task.assert_called_once()
+        self.assertEqual(clickup.update_task.call_args.args[1]["status"], "lost")
+        comments = [call.args[1] for call in clickup.create_task_comment.call_args_list]
+        self.assertIn("did not finish", comments[0])
+        self.assertIn("staying with their agency", comments[1])
+
+    def test_successful_coach_pass_clears_the_stored_error(self) -> None:
+        tid = self._tracker()
+        live = self._go_live(tid)
+        self._post_lines(live["sessionId"], live["token"], [
+            {"speaker": "prospect", "text": "Our ACoS is killing us.", "startMs": 0, "endMs": 2000},
+        ])
+        base = datetime(2026, 12, 10, 19, 0, tzinfo=timezone.utc)
+        clock = {"t": base}
+
+        def now():
+            return clock["t"]
+
+        calls = {"n": 0}
+
+        def call(*_args, **_kwargs):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise RuntimeError("gateway timeout")
+            return json.dumps(GOOD_PATCH)
+
+        with patch.object(live_svc, "now_utc", now), patch.object(coach, "_call_claude", call):
+            failed = self.client.get(f"/admin/sales/call/{tid}/live/state").json()
+            self.assertIn("try again shortly", failed["coachError"])
+            clock["t"] = base + timedelta(seconds=11)
+            recovered = self.client.get(f"/admin/sales/call/{tid}/live/state").json()
+        self.assertEqual(calls["n"], 2)
+        self.assertIsNone(recovered["coachError"])
+        self.assertEqual(recovered["coach"]["rev"], 1)
+        self.assertIsNone(coach.current_error(live["sessionId"]))
 
 
 class AfterCallUnitTests(unittest.TestCase):

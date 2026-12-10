@@ -384,7 +384,7 @@ def live_coach_retry(tracker_id: str, request: Request) -> JSONResponse:
         live = live_svc.open_session_for(session, tracker.id)
         if live is None:
             raise HTTPException(status_code=409, detail="No live call is running.")
-        coach.clear_coach_error(live.id)
+        coach.clear_coach_error(live.id, session)
         live_svc.release_coach_hold(session, live)
     return JSONResponse({"ok": True})
 

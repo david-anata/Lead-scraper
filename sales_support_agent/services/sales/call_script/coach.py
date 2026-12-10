@@ -353,7 +353,33 @@ def retries_blocked(session_id: str) -> bool:
     return bool(record and not record["retryable"])
 
 
-def clear_coach_error(session_id: str) -> None:
+def _write_kv(session: Session, key: str, value: str) -> None:
+    """Upsert one kv row on the caller's transaction.
+
+    A separate connection deadlocks SQLite while this session still holds the
+    write lock from a flushed coach event.
+    """
+
+    from sqlalchemy import text
+
+    session.execute(
+        text(
+            """
+            INSERT INTO kv_store (key, value, updated_at)
+            VALUES (:key, :value, :now)
+            ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at
+            """
+        ),
+        {"key": key, "value": value, "now": live_svc.now_utc().isoformat()},
+    )
+
+
+def clear_coach_error(session_id: str, session: Optional[Session] = None) -> None:
+    """Drop the stored coach error. Pass the live session so it commits with the pass."""
+
+    if session is not None:
+        _write_kv(session, _error_key(session_id), "")
+        return
     from sales_support_agent.models.database import kv_set
 
     kv_set(_error_key(session_id), "")
@@ -437,18 +463,19 @@ def coach_error_message(exc: BaseException) -> str:
 
 
 def _remember_failure(session: Session, live: SalesCallLiveSession, exc: BaseException) -> None:
-    from sales_support_agent.models.database import kv_set_json
-
     previous = current_error(live.id) or {}
     attempts = int(previous.get("attempts") or 0) + 1
     retryable = failure_is_retryable(exc)
-    kv_set_json(
+    _write_kv(
+        session,
         _error_key(live.id),
-        {
-            "message": coach_error_message(exc),
-            "retryable": retryable,
-            "attempts": attempts,
-        },
+        json.dumps(
+            {
+                "message": coach_error_message(exc),
+                "retryable": retryable,
+                "attempts": attempts,
+            }
+        ),
     )
     seconds = live_svc.backoff_seconds(attempts) if retryable else live_svc.COACH_MANUAL_HOLD_SECONDS
     live_svc.hold_lease(session, live, seconds)
@@ -499,8 +526,9 @@ def run_pass(
             created_at=live_svc.now_utc(),
         )
         session.add(event)
-        session.flush()
-        clear_coach_error(live.id)
+        # Same transaction as the coach event. Committing first, then writing
+        # kv_store on another connection, leaves SQLite locked and the error stuck.
+        clear_coach_error(live.id, session)
         live_svc.release_lease(session, live, line_id=upto)
         return event
     except Exception as exc:

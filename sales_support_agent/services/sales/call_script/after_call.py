@@ -186,6 +186,9 @@ def _clickup_step(
         "status": status,
         "url": task.get("url") or f"https://app.clickup.com/t/{task_id}",
         "email": str(_field_value(task, FIELD_EMAIL) or ""),
+        # A failed review only logs that the meeting happened. A later
+        # successful review still has to write the status and the summary.
+        "meetingOnly": analysis_failed,
     }
 
 
@@ -267,7 +270,17 @@ def run_after_call(
     def done(name: str) -> bool:
         return bool((steps.get(name) or {}).get("ok"))
 
-    if not done("clickup"):
+    def clickup_finished() -> bool:
+        step = steps.get("clickup") or {}
+        if not step.get("ok"):
+            return False
+        # The meeting-only log is finished for another failed review, and
+        # unfinished once a real analysis can write the status and summary.
+        if step.get("meetingOnly") and not analysis_failed:
+            return False
+        return True
+
+    if not clickup_finished():
         try:
             steps["clickup"] = _clickup_step(
                 clickup_client, tracker, analysis, offer, analysis_failed=analysis_failed
