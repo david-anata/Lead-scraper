@@ -31,7 +31,7 @@ from sales_support_agent.models.esign import (
     EsignEvent,
     EsignLink,
 )
-from sales_support_agent.services.building_sender import building_cc, building_from_address
+from sales_support_agent.services.building_sender import building_from_address
 from sales_support_agent.services.esign.errors import EsignError
 from sales_support_agent.services.esign.google_export import (
     export_google_doc_pdf,
@@ -997,7 +997,7 @@ def _email_completed(settings: Any, *, agreement: EsignAgreement, pdf: bytes) ->
         subject=f"Signed agreement: {agreement.title}",
         text=text,
         idempotency_key=f"esign-complete-{agreement.id}-{agreement.signed_pdf_sha256[:12]}",
-        cc=building_cc(exclude=recipients),
+        cc=(),
         attachments=[{"filename": _filename(agreement.title, signed=True), "content": pdf}],
     )
 

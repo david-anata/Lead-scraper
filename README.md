@@ -336,7 +336,7 @@ Staff send agreements from Building → Click to sign (`/admin/building/click-to
 
 The audit record stores the time, the SHA-256 of the PDF that was reviewed, the signer's email, IP address, and browser, and the consent text. Built-in Arena, equipment rental, and tenant/parking templates are placeholders, not final legal terms. Outside PDFs and Google Docs (exported to PDF when the Building service account can read the Doc) use the same flow. Amendments stay on the original agreement's history.
 
-Signing-link emails go only to the person who must sign. The completed PDF follows the usual Building mail rule and also copies Val. This does not notarize an agreement or check a government ID. The schema is created with the normal Building database update and was not applied to production from this change.
+Signing-link emails go only to the person who must sign. The completed PDF goes only to the signer and the Anata countersigner. This does not notarize an agreement or check a government ID. The schema is created with the normal Building database update and was not applied to production from this change.
 
 No quotes, no trailing slash, and no extra spaces.
 

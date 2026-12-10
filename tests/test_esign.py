@@ -218,7 +218,7 @@ class ClickToSignTests(unittest.TestCase):
             self.assertIn("Fully signed", finished.text)
         completion = client.send_message.call_args_list[-1].kwargs
         self.assertEqual(completion["to"], ["taylor@example.com", "david@anatainc.com"])
-        self.assertIn("val@anatainc.com", completion["cc"])
+        self.assertEqual(completion["cc"], ())
         self.assertTrue(completion["attachments"][0]["filename"].endswith("-signed.pdf"))
         signer_mail = client.send_message.call_args_list[0].kwargs
         self.assertEqual(signer_mail["to"], ["taylor@example.com"])
