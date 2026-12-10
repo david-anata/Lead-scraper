@@ -1,7 +1,7 @@
 """Texts to David are one plain sentence and one SMS segment."""
 
 from voice.lines import LineContext
-from voice.notify import SMS_SEGMENT, call_summary_text, format_phone, sms_forward_text
+from voice.notify import ALERT_LIMIT, SMS_SEGMENT, call_summary_text, format_phone, sms_forward_text
 from voice.session import CallSession
 
 
@@ -34,22 +34,25 @@ def test_a_known_missed_call_is_one_plain_line() -> None:
     )
     text = call_summary_text(session)
     assert text == (
-        "Missed call: David's wife (801-319-3675). "
+        "Missed call: David's wife (801) 319-3675 on the main line. "
         "Needs David at 6 AM tomorrow. Call back."
     )
     assert "needs_callback" not in text
     assert "anatainc.com" not in text
     assert "vip" not in text.casefold()
     assert text.count("David's wife") == 1
-    assert text.count("801-319-3675") == 1
-    assert len(text) <= SMS_SEGMENT
+    assert text.count("(801) 319-3675") == 1
+    assert len(text) <= ALERT_LIMIT
 
 
 def test_an_unknown_caller_is_named_by_number_once() -> None:
     session = _call(summary="Asked about a Saturday party")
     text = call_summary_text(session)
-    assert text == "Missed call: 801-319-3675. Asked about a Saturday party. Call back."
-    assert text.count("801-319-3675") == 1
+    assert text == (
+        "Missed call: (801) 319-3675 on the main line. "
+        "Asked about a Saturday party. Call back."
+    )
+    assert text.count("(801) 319-3675") == 1
 
 
 def test_a_handled_call_does_not_ask_for_a_callback() -> None:
@@ -62,14 +65,14 @@ def test_a_handled_call_does_not_ask_for_a_callback() -> None:
         transfer_outcome="answered",
     )
     text = call_summary_text(session)
-    assert text == "Alex (801-319-3675) called about a Saturday party. Handled."
+    assert text == "Alex (801) 319-3675 on the main line called about a Saturday party. Handled."
     assert "Call back" not in text
 
 
 def test_a_long_reason_stays_inside_one_segment() -> None:
     session = _call(summary="Needs " + ("a very long explanation " * 30))
     text = call_summary_text(session)
-    assert len(text) <= SMS_SEGMENT
+    assert len(text) <= ALERT_LIMIT
     assert text.endswith("Call back.")
     assert "needs_callback" not in text
 

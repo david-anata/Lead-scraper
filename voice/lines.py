@@ -25,13 +25,19 @@ class LineContext:
     source: str = ""
 
     def spoken_greeting(self) -> str:
+        if self.id in MAIN_LINE_IDS:
+            return MAIN_LINE_GREETING
         if self.greeting.strip():
             return self.greeting.strip()
         if self.label.strip().casefold() == "anata":
-            return "Thanks for calling Anata. How can I help you today?"
+            return MAIN_LINE_GREETING
         return f"Thanks for calling the {self.label.strip()}. How can I help you today?"
 
 
+# David, December 10, 2026. Exact words for (385) 336-3562.
+MAIN_LINE_GREETING = "Thanks for calling Anata, how can I help you?"
+MAIN_LINE_NUMBER = "+13853363562"
+MAIN_LINE_IDS = frozenset({"main", "anata", "test"})
 DEFAULT_LINE = LineContext(id="anata", label="Anata")
 
 
@@ -95,6 +101,13 @@ def parse_lines(raw: str) -> dict[str, LineContext]:
 def resolve_line(raw_json: str, dialed_number: str) -> LineContext:
     lines = parse_lines(raw_json)
     number = normalize_phone(dialed_number)
-    if number and number in lines:
-        return lines[number]
-    return lines.get("default", DEFAULT_LINE)
+    line = lines[number] if number and number in lines else lines.get("default", DEFAULT_LINE)
+    if number == MAIN_LINE_NUMBER:
+        # A saved greeting on this number must not replace the approved line.
+        return LineContext(
+            id="main",
+            label="Anata",
+            greeting=MAIN_LINE_GREETING,
+            source=line.source,
+        )
+    return line

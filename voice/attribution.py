@@ -275,9 +275,66 @@ def normalize_heard_about(raw: str) -> str:
     return _match(text, _SOURCE_PATTERNS)
 
 
+_DONE_PHRASES = (
+    "that's all",
+    "thats all",
+    "that is all",
+    "that's it",
+    "thats it",
+    "that is it",
+    "that's everything",
+    "thats everything",
+    "i'm done",
+    "im done",
+    "i am done",
+    "i'm good",
+    "im good",
+    "i am good",
+    "nothing else",
+    "that will be all",
+    "that'll be all",
+    "that is everything",
+    "goodbye",
+    "good bye",
+    "gotta go",
+    "got to go",
+    "have to go",
+    "i have to go",
+    "no thanks",
+    "no thank you",
+)
+
+
+def caller_is_done(session: CallSession) -> bool:
+    """True when the caller's latest line is a goodbye, not a new question."""
+
+    last = ""
+    for line in session.transcript().splitlines():
+        speaker, _, text = line.partition(":")
+        if speaker.strip().casefold() == "caller":
+            last = text
+    return _is_done_line(last)
+
+
+def _is_done_line(text: str) -> bool:
+    cleaned = _clean(text)
+    if not cleaned:
+        return False
+    if cleaned in _DONE_PHRASES or cleaned in {"bye", "thanks bye", "thank you bye"}:
+        return True
+    if any(phrase in cleaned for phrase in _DONE_PHRASES):
+        return len(cleaned.split()) <= 12
+    words = cleaned.split()
+    if words and words[-1] in {"bye", "goodbye"} and len(words) <= 8:
+        return True
+    return False
+
+
 def should_ask_how_heard(session: CallSession) -> bool:
     """True only after we know why they called, and never on an urgent or indexed call."""
 
+    if caller_is_done(session):
+        return False
     if (session.heard_about_raw or "").strip():
         return False
     if answer_after_question(session.transcript()) is not None:

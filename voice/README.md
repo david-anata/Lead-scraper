@@ -35,8 +35,13 @@ websocket for the whole conversation.
    hearing an apology and a hangup. If that forward fails or goes unanswered,
    the caller can leave a recording and David gets one text: who called, their
    number, and to call back.
-8. When the call ends, a non-spam call is summarized by SMS to
-   `NOTIFY_SMS_NUMBER` and every call is written to Supabase `call_log`.
+8. When the call ends, a non-spam call is texted to `NOTIFY_SMS_NUMBER` as one
+   short line. A missed call looks like "Missed call: Lindsey (801) 787-2925
+   on the building line. Thinks she left her black purse here around 2 PM,
+   wants to know if it was found. Call back." The reason is an xAI summary of
+   the whole call (`XAI_SUMMARY_MODEL`, default `grok-4-1-fast-non-reasoning`).
+   If the caller never said why, the text says "didn't say why, hung up".
+   Every call is also written to Supabase `call_log`.
    If the caller hangs up before the assistant saves a summary, the summary
    is what the caller said, not a placeholder like the number and "other".
    Event and tour leads are also inserted into `building_inquiries`, which is
@@ -113,8 +118,9 @@ placeholder, not a real line:
 Line ids the front desk rules know: `main`, `front_desk`, `anata_services`,
 `gabe_line`, `val_line`, and `test`. An unknown id is treated like `main`.
 
-The label is what the greeting says. A line labeled `Anata` is greeted as
-"Thanks for calling Anata." Any other label is greeted as "Thanks for calling
+The main line, (385) 336-3562, is greeted with exactly "Thanks for calling
+Anata, how can I help you?" The assistant does not ask whether the call is
+about the building or Amazon. Any other label is greeted as "Thanks for calling
 the {label}."
 
 ## Environment variables
@@ -148,7 +154,7 @@ Optional:
 | `LINE_CONTEXTS_JSON` | default Anata line | Per-number greeting context. |
 | `KNOWN_CALLER_NUMBERS` | empty | Comma-separated E.164 numbers that count as known customers for transfer. |
 | `XAI_VOICE_MODEL` | `grok-voice-latest` | Realtime model. |
-| `XAI_VOICE` | `ara` | Voice id. `ara` is the warm front-desk voice. Speech plays at 0.95 speed. |
+| `XAI_VOICE` | `ara` | Voice id. `ara` is the warm phone voice. Speech plays at 0.95 speed. Turn detection waits 900 ms of silence before answering, keeps 500 ms before detected speech, and stops when the caller talks. |
 | `XAI_REALTIME_URL` | `wss://api.x.ai/v1/realtime` | Override only if xAI changes the endpoint. |
 | `VOICE_EVENTS_CALENDAR_ID` | the Anata events calendar | Google calendar id. `BUILDING_GOOGLE_CALENDAR_ID` is also read. |
 | `GOOGLE_CALENDAR_SERVICE_ACCOUNT_JSON` | empty | Service account JSON. The calendar must be shared with that account. `BUILDING_GOOGLE_CALENDAR_SERVICE_ACCOUNT_JSON` is also read. |

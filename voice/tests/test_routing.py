@@ -22,7 +22,7 @@ def test_known_number_selects_its_line() -> None:
 def test_unknown_number_uses_the_default_line() -> None:
     line = resolve_line(LINE_MAP, "+15559990000")
     assert line.id == "anata"
-    assert line.spoken_greeting().startswith("Thanks for calling Anata.")
+    assert line.spoken_greeting() == "Thanks for calling Anata, how can I help you?"
 
 
 def test_tracking_line_keeps_its_source() -> None:

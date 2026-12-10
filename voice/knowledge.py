@@ -27,11 +27,15 @@ PUBLISHED_EMAIL = "hello@anatainc.com"
 ADDRESS = "1657 N. State Street, Lehi, Utah 84043"
 
 # Venue rental only. Exactly six hours is the half-day rate.
+# The same card applies on weekdays and weekends. $2,000 is a full day,
+# not a weekend price. There is no separate day-and-a-half dollar amount.
 RENTAL_RATES = {
     "half_day_up_to_6_hours_usd": 1500,
+    "event_night_up_to_6_hours_usd": 1500,
     "full_day_more_than_6_hours_usd": 2000,
-    "full_day_plus_next_half_day_usd": 3000,
     "two_full_days_usd": 3500,
+    "extra_full_day_usd": 2000,
+    "extra_half_day_or_event_night_usd": 1500,
     "security_deposit_usd": 0,
     "upfront_cleaning_fee_usd": 0,
     "reserve_percent": 50,
@@ -64,7 +68,7 @@ RECOMMENDED_SECURITY_LINE = (
 
 # David, November 30, 2026. A Saturday Arena event may run past midnight.
 # That time is within hours and is priced from the actual hours, with no
-# dollar figure on the call. The day-and-a-half price stays for markets.
+# dollar figure on the call. Kept on December 10, 2026.
 SATURDAY_PAST_MIDNIGHT_LINE = (
     "We price it by the hours you need, and the team will confirm the exact quote."
 )
@@ -73,8 +77,8 @@ SATURDAY_PAST_MIDNIGHT = (
     "Those events are charged mainly hourly, based on their actual times. "
     "Do not offer the day-and-a-half or second-day half, and do not name a dollar figure. "
     f"Say: {SATURDAY_PAST_MIDNIGHT_LINE} "
-    "The second-day half, also called the day-and-a-half, is usually for multi-day uses "
-    "such as markets. Offer it only for those."
+    "Multi-day uses such as markets use the same published rates. "
+    "Do not say $2,000 is a weekend price."
 )
 
 ADDON_RATES = {
@@ -102,8 +106,12 @@ def published_rates() -> dict[str, object]:
 
     return {
         **RENTAL_RATES,
-        "half_day_means": "Up to 6 hours. The renter sets up and cleans up inside that booked time.",
-        "full_day_means": "More than 6 hours. The renter sets up and cleans up inside that booked time.",
+        "half_day_means": "An event night or a half day, up to 6 hours. Same price on weekdays and weekends.",
+        "full_day_means": "A full day. $2,000 is the full-day price every day, not a weekend price.",
+        "weekday_events": (
+            "Weekday events are limited to quieter business events because coworking runs "
+            "during business hours. Quote the same rates. Large parties stay on the weekend."
+        ),
         "security_deposit": "None.",
         "upfront_cleaning_fee": "None. If cleanup rules are missed, Anata bills afterward.",
         "payment": (
@@ -133,8 +141,9 @@ def published_rates() -> dict[str, object]:
             + SATURDAY_PAST_MIDNIGHT
         ),
         "day_and_a_half": (
-            "Usually for multi-day uses such as markets. Offer it only for those. "
-            "Do not offer it for a Saturday Arena event that runs past midnight."
+            "There is no separate day-and-a-half price. Multi-day uses such as markets "
+            "use the same published rates. Do not offer a day-and-a-half for a Saturday "
+            "Arena event that runs past midnight."
         ),
     }
 
@@ -209,8 +218,11 @@ def building_facts() -> dict[str, object]:
                 "(100 sq ft) is $400 per month ($4 per sq ft). Bigger spaces get the lower "
                 "per-square-foot rate. Quote these exact figures, not a range."
             ),
-            "visitor_hours": "Front desk and visitor hours are 9:00 a.m. to 4:00 p.m.",
-            "availability": "No office, desk, or warehouse availability is published. Offer a tour and say the team will confirm.",
+            "visitor_hours": (
+                "The front desk is not staffed. Do not say someone is there, and do not "
+                "give visitor hours. For a tour or a visit, offer to book a time."
+            ),
+            "availability": "No office, desk, or warehouse availability is published. Offer to book a tour time and say the team will confirm.",
             "larger_teams": "A single organization with more than about 20 people needs a more specific conversation.",
             "terms": "Ask about current month-to-month options. Do not promise a term.",
         },
@@ -219,15 +231,20 @@ def building_facts() -> dict[str, object]:
             "or sell memberships. A golf simulator is coming soon; it is not bookable yet."
         ),
         "current_tenants": (
-            "Mail is dropped at the front desk and then goes to the mail room. Spare lock "
-            "batteries are at the front desk and tenants swap their own. Anything else is "
-            "a message for the team. Do not discuss rent, balances, or billing disputes."
+            "Tenant mail goes to the mail room. Do not tell a caller someone is at the front "
+            "desk to hand it to them. Spare lock batteries are in the mail room and tenants "
+            "swap their own. Anything else is a message for the team. Do not discuss rent, "
+            "balances, or billing disputes."
         ),
         "parking": (
             "On-site parking is shared, not exclusive, and not guaranteed. No overnight parking. "
             "The North Lehi park-and-ride can be used for overflow."
         ),
-        "tours": "Tours are scheduled so someone is there. Do not promise a clock time on this call.",
+        "tours": (
+            "Offer to book a tour or visit time. Take their name, number, email, what they "
+            "want to see, and a time that works, and say the team will confirm. Do not say "
+            "someone is at the front desk. Do not promise the time is confirmed on this call."
+        ),
     }
 
 
@@ -296,10 +313,11 @@ _WEEKEND_LARGE = (
     + RECOMMENDED_SECURITY_LINE
 )
 _BUSINESS_HOURS = (
-    "Weekdays are for business events only: meetings, workshops, BNI, and corporate "
-    "events. Front desk and visitor hours are 9:00 a.m. to 4:00 p.m. Do not quote a "
-    "price. Say the team will put together pricing, collect the details, and offer a tour. "
-    "Do not bring up security."
+    "Weekdays are for quieter business events only, because coworking runs during "
+    "business hours: meetings, workshops, BNI, and corporate events. The Arena price "
+    "is the same as the weekend: $1,500 for an event night or a half day up to 6 hours, "
+    "$2,000 for a full day, $3,500 for two full days. Do not say $2,000 is a weekend price. "
+    "The front desk is not staffed. Offer to book a tour time. Do not bring up security."
 )
 
 

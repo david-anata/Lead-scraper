@@ -67,6 +67,7 @@ class CallSession:
     affiliation: str = ""
     learned_relationship: str = ""
     transfer_details_asked: bool = False
+    callback_read_back: bool = False
     transfer_sms_sent: bool = False
     channel: str = "voice"
     time_window: str = ""

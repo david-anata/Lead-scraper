@@ -10,7 +10,7 @@ from voice.bridge import CallBridge
 from voice.leads import build_call_row, ensure_call_summary
 from voice.lines import LineContext
 from voice.main import create_app
-from voice.notify import SMS_SEGMENT, call_summary_text
+from voice.notify import ALERT_LIMIT, call_summary_text
 from voice.security import compute_signature, public_request_url
 from voice.session import CallSession
 from voice.tests.test_store_and_app import _settings
@@ -117,9 +117,9 @@ def test_a_rejected_forward_records_voicemail_and_texts_david_once() -> None:
     assert "<Record" in twilio.updates[-1]
     assert len(twilio.sms) == 1
     body = twilio.sms[0]["body"]
-    assert "415-555-0100" in body
+    assert "(415) 555-0100" in body
     assert "Call back." in body
-    assert len(body) <= SMS_SEGMENT
+    assert len(body) <= ALERT_LIMIT
     assert twilio.sms[0]["to_number"] == "+14155550198"
     asyncio.run(bridge._text_missed_fallback())
     assert len(twilio.sms) == 1
@@ -166,9 +166,9 @@ def test_unanswered_forward_records_and_texts_once_and_an_answer_does_not() -> N
     assert "<Record" in response.text
     assert len(sent) == 1
     assert sent[0]["To"] == "+14155550198"
-    assert "415-555-0100" in sent[0]["Body"]
+    assert "(415) 555-0100" in sent[0]["Body"]
     assert "Call back." in sent[0]["Body"]
-    assert len(sent[0]["Body"]) <= SMS_SEGMENT
+    assert len(sent[0]["Body"]) <= ALERT_LIMIT
     assert saved and saved[0].action == "needs_callback"
 
     answered = CallSession(
@@ -207,8 +207,8 @@ def test_early_hangup_summary_uses_the_caller_transcript() -> None:
     ensure_call_summary(session)
     text = call_summary_text(session)
     assert "birthday" in text.casefold()
-    assert "415-555-0100" in text
-    assert len(text) <= SMS_SEGMENT
+    assert "(415) 555-0100" in text
+    assert len(text) <= ALERT_LIMIT
 
 
 def test_a_known_spam_number_is_not_forwarded_when_the_assistant_is_down() -> None:

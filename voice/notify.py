@@ -11,6 +11,7 @@ import logging
 import re
 from typing import Any, Protocol
 
+from voice.lines import normalize_phone
 from voice.session import CallSession
 from voice.settings import Settings
 
@@ -173,30 +174,73 @@ def should_text_about_call(category: str) -> bool:
     return category != "spam"
 
 
-# One GSM segment. Longer texts get cut so David is not sent a second bubble.
+# One GSM segment. Inbound forwards stay in one segment.
 SMS_SEGMENT = 160
+# Missed-call texts stay one message, with room for the reason, company, and event.
+ALERT_LIMIT = 320
+_UNCLEAR_REASON = "didn't say why, hung up"
 _PLACEHOLDER_REASON = re.compile(r"^known [a-z0-9_ ]+ caller$")
-_LABEL_PREFIX = re.compile(r"^(message|notes|reason)\s*:\s*", re.IGNORECASE)
+_LABEL_PREFIX = re.compile(r"^(message|notes|reason|summary)\s*:\s*", re.IGNORECASE)
+_FILLER = frozenset(
+    {
+        "uh",
+        "um",
+        "er",
+        "hm",
+        "hmm",
+        "hello",
+        "hi",
+        "hey",
+        "yeah",
+        "yep",
+        "yes",
+        "no",
+        "ok",
+        "okay",
+        "thanks",
+        "thank you",
+        "bye",
+        "goodbye",
+    }
+)
+
+
+def _us_digits(value: str) -> str:
+    digits = "".join(character for character in (value or "") if character.isdigit())
+    if len(digits) == 11 and digits.startswith("1"):
+        return digits[1:]
+    if len(digits) == 10:
+        return digits
+    return ""
 
 
 def format_phone(value: str) -> str:
     """Format a US number as 801-319-3675. Other numbers stay readable."""
 
-    digits = "".join(character for character in (value or "") if character.isdigit())
-    if len(digits) == 11 and digits.startswith("1"):
-        digits = digits[1:]
-    if len(digits) == 10:
+    digits = _us_digits(value)
+    if digits:
         return f"{digits[:3]}-{digits[3:6]}-{digits[6:]}"
     cleaned = " ".join((value or "").split())
     return cleaned or "unknown number"
 
 
-def _who(name: str, number: str) -> str:
-    display = format_phone(number)
+def alert_phone(value: str) -> str:
+    """Format a US number the way David's missed-call text shows it."""
+
+    digits = _us_digits(value)
+    if digits:
+        return f"({digits[:3]}) {digits[3:6]}-{digits[6:]}"
+    return format_phone(value)
+
+
+def _who(name: str, number: str, *, phone_format: Any = format_phone) -> str:
+    display = phone_format(number)
     cleaned = " ".join((name or "").split())
-    if cleaned:
-        return f"{cleaned} ({display})"
-    return display
+    if not cleaned:
+        return display
+    if display.startswith("("):
+        return f"{cleaned} {display}"
+    return f"{cleaned} ({display})"
 
 
 def _sentences(text: str) -> list[str]:
@@ -213,7 +257,7 @@ def _noise(sentence: str, name: str) -> bool:
     low = sentence.casefold().strip(" .")
     if not low or _PLACEHOLDER_REASON.match(low):
         return True
-    if low in {"vip caller", "vip", "callback", "personal message"}:
+    if low in {"vip caller", "vip", "callback", "personal message"} or low.startswith("vip caller"):
         return True
     if "callback number" in low:
         return True
@@ -228,12 +272,90 @@ def _noise(sentence: str, name: str) -> bool:
 def plain_reason(session: CallSession) -> str:
     """One spoken reason, without labels, ids, or the caller's name repeated."""
 
+    detail = alert_reason(session)
+    if detail == _UNCLEAR_REASON:
+        return "No details were captured"
+    return detail
+
+
+def _filler(sentence: str) -> bool:
+    words = [word.strip(" .,!?;:'\"") for word in sentence.casefold().split()]
+    words = [word for word in words if word]
+    if not words:
+        return True
+    return all(word in _FILLER for word in words)
+
+
+def alert_reason(session: CallSession, detail: str | None = None) -> str:
+    """Concrete call detail for David's text. Filler becomes an honest gap."""
+
     name = session.known_caller_name or session.caller_name
-    for raw in (session.summary, session.notes, session.reason):
+    provided = " ".join((detail or "").split()).strip()
+    if provided:
+        if provided.casefold().rstrip(".") == _UNCLEAR_REASON:
+            return _UNCLEAR_REASON
+        if not _filler(provided) and not _noise(provided, name):
+            return provided[:1].upper() + provided[1:]
+    sentences: list[str] = []
+    sources = (session.summary, session.notes, session.reason)
+    for raw in sources:
         for sentence in _sentences(raw):
-            if not _noise(sentence, name):
-                return sentence[:1].upper() + sentence[1:]
-    return "No details were captured"
+            if _noise(sentence, name) or _filler(sentence):
+                continue
+            if any(
+                sentence.casefold() in item.casefold() or item.casefold() in sentence.casefold()
+                for item in sentences
+            ):
+                continue
+            sentences.append(sentence[:1].upper() + sentence[1:])
+    extras: list[str] = []
+    company = " ".join((session.company or session.known_caller_company or "").split())
+    joined = " ".join(sentences).casefold()
+    if company and company.casefold() not in joined:
+        extras.append(company)
+    event = " ".join((session.event_or_interest_type or "").split())
+    if event and event.casefold() not in joined and event.casefold() not in {"event", "other"}:
+        extras.append(event)
+    if session.event_date and session.event_date not in joined:
+        extras.append(session.event_date)
+    if session.guest_count and session.guest_count not in joined:
+        extras.append(f"{session.guest_count} guests")
+    if session.time_window and session.time_window.casefold() not in joined:
+        extras.append(session.time_window)
+    if not sentences and not extras:
+        if session.ai_fallback:
+            return "The assistant was down"
+        return _UNCLEAR_REASON
+    text = ". ".join(sentences)
+    if extras:
+        tail = ", ".join(extras)
+        text = f"{text}. {tail}" if text else tail
+    return text
+
+
+def line_phrase(session: CallSession) -> str:
+    """Spoken line name. Internal ids and tracking codes stay out of the text."""
+
+    from voice.marketplace import MARKETPLACE_NUMBER, is_marketplace_buyer
+
+    if is_marketplace_buyer(session):
+        return "marketplace line"
+    number = normalize_phone(session.dialed_number)
+    line_id = (session.line.id or "").strip()
+    if number == "+13853363562" or line_id in {"main", "anata", "test"} or line_id.startswith("track_inc"):
+        return "main line"
+    if (
+        number == MARKETPLACE_NUMBER
+        or line_id in {"front_desk", "anata_services"}
+        or line_id.startswith("track_")
+    ):
+        return "building line"
+    label = " ".join((session.line.label or "").replace("·", " ").split()).casefold()
+    if "front desk" in label or "building" in label:
+        return "building line"
+    if label in {"anata", "anata inc"}:
+        return "main line"
+    return "phone line"
 
 
 def _needs_callback(session: CallSession) -> bool:
@@ -261,27 +383,27 @@ def _fit(who_part: str, reason: str, tail: str, limit: int = SMS_SEGMENT) -> str
     return fitted[: limit - 1].rstrip() + "…"
 
 
-def ai_down_callback_text(session: CallSession) -> str:
+def ai_down_callback_text(session: CallSession, detail: str | None = None) -> str:
     """One plain sentence when the assistant is down and David did not pick up."""
 
-    name = session.known_caller_name or session.caller_name
-    number = session.caller_number or session.phone
-    reason = plain_reason(session)
-    if reason == "No details were captured":
-        reason = "The assistant was down"
-    return _fit(f"Missed call: {_who(name, number)}. ", reason, "Call back.")
+    return call_summary_text(session, detail=detail)
 
 
-def call_summary_text(session: CallSession) -> str:
-    """One plain sentence for David. No labels, source codes, or repeated facts."""
+def call_summary_text(session: CallSession, detail: str | None = None) -> str:
+    """One short line for David. No labels, source codes, or internal ids.
+
+    `detail` is an LLM summary of the whole call when one was produced.
+    """
 
     name = session.known_caller_name or session.caller_name
-    number = session.caller_number or session.phone
-    who = _who(name, number)
-    reason = plain_reason(session)
+    number = session.phone or session.caller_number
+    who = _who(name, number, phone_format=alert_phone)
+    reason = alert_reason(session, detail)
+    line = line_phrase(session)
     if _needs_callback(session):
-        return _fit(f"Missed call: {who}. ", reason, "Call back.")
-    return _fit(f"{who} called about ", reason[:1].lower() + reason[1:] if reason else reason, "Handled.")
+        return _fit(f"Missed call: {who} on the {line}. ", reason, "Call back.", ALERT_LIMIT)
+    handled = reason[:1].lower() + reason[1:] if reason else reason
+    return _fit(f"{who} on the {line} called about ", handled, "Handled.", ALERT_LIMIT)
 
 
 def sms_attention_text(session: CallSession) -> str:

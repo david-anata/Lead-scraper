@@ -49,6 +49,7 @@ class Settings:
     validate_signatures: bool
     max_call_seconds: int
     voice_database_url: str = ""
+    xai_summary_model: str = "grok-4-1-fast-non-reasoning"
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -84,6 +85,7 @@ class Settings:
             supabase_url=_text("SUPABASE_URL").rstrip("/"),
             supabase_service_key=supabase_key,
             voice_database_url=_text("VOICE_DATABASE_URL"),
+            xai_summary_model=_text("XAI_SUMMARY_MODEL", "grok-4-1-fast-non-reasoning"),
             calendar_id=calendar_id,
             google_service_account_json=service_account,
             google_delegated_subject=_text("BUILDING_GOOGLE_CALENDAR_DELEGATED_SUBJECT"),

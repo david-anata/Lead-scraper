@@ -14,6 +14,7 @@ import asyncio
 import logging
 from urllib.parse import quote
 
+from voice.alert_summary import alert_detail
 from voice.leads import SupabaseStore, ensure_call_summary
 from voice.notify import TwilioRest, call_summary_text, should_text_about_call
 from voice.session import CallSession
@@ -91,6 +92,12 @@ async def finalize_call(
             session.callback_needed = False
             session.action = "logged_only"
         ensure_call_summary(session)
+        detail = await asyncio.to_thread(
+            alert_detail,
+            session,
+            api_key=settings.xai_api_key,
+            model=settings.xai_summary_model,
+        )
         skip_numbers = frozenset({settings.notify_sms_number, settings.forward_to_number})
         remember = getattr(store, "remember_caller", None)
         if remember is not None:
@@ -112,7 +119,7 @@ async def finalize_call(
                 twilio.send_sms,
                 from_number=session.dialed_number,
                 to_number=settings.notify_sms_number,
-                body=call_summary_text(session),
+                body=call_summary_text(session, detail=detail),
                 status_callback=callback,
             )
             if not accepted:

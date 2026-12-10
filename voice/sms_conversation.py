@@ -606,8 +606,8 @@ def _question_text(session: CallSession, state: dict[str, Any], key: str) -> str
         return spanish_text[key]
     if key == "timing" and _mentions_tour(session):
         if spanish:
-            return "¿A qué hora les queda bien un tour? Los tours se agendan para que haya alguien."
-        return "What time works for a tour? Tours are scheduled so someone is there."
+            return "¿A qué hora les queda bien un tour? Lo agendamos y el equipo confirma."
+        return "What time works for a tour? We'll book it and the team will confirm."
     if key == "date" and session.event_or_interest_type and not state.get("continued"):
         kind = session.event_or_interest_type
         if spanish:
@@ -652,7 +652,8 @@ def _aside(inbound: str, state: dict[str, Any], session: CallSession) -> str:
         return "I can't confirm a date by text. The team will check it."
     if any(word in text for word in ("hour", "hours", "what time are you open", "when do you close")):
         return (
-            "Front desk is 9:00 a.m. to 4:00 p.m. Saturday events may run 8:00 a.m. to midnight, "
+            "The front desk is not staffed. For a tour or a visit, we book a time. "
+            "Saturday events may run 8:00 a.m. to midnight, "
             "and a Saturday Arena event can run past midnight. That is within hours. "
             f"{SATURDAY_PAST_MIDNIGHT_LINE} "
             "Sunday events may run 8:00 a.m. to 10:00 p.m. You set up and clean up inside that time."
@@ -676,22 +677,13 @@ def _price_reply(text: str, mode: str, session: CallSession) -> str:
         return "Marketing and fulfillment fees aren't published, so I won't guess a number. The team sends a range."
     if "deposit" in text:
         return "There's no security deposit. Nothing is reserved by text."
-    if _weekday_business(text, session):
-        return "Weekday business events are priced by the team. I won't guess a number. Nothing is reserved by text."
     return (
-        "Weekend Arena rental, plus 7.45% Utah tax: half day up to 6 hours $1,500, full day $2,000. "
-        "Weekday business events are priced by the team. Nothing is reserved by text."
+        "Arena rental is the same on weekdays and weekends, plus 7.45% Utah tax: "
+        "an event night or half day up to 6 hours is $1,500, and a full day is $2,000. "
+        "$2,000 is the full-day price, not a weekend price. "
+        "Weekday events are quieter business events because coworking runs during business hours. "
+        "Nothing is reserved by text."
     )
-
-
-def _weekday_business(text: str, session: CallSession) -> bool:
-    if any(word in text for word in ("saturday", "sunday", "weekend", "party", "wedding")):
-        return False
-    if any(word in text for word in ("weekday", "monday", "tuesday", "wednesday", "thursday", "friday", "workshop", "meeting", "bni")):
-        return True
-    parsed = parse_iso_date(session.event_date)
-    kind = f"{session.event_or_interest_type} {session.notes}".casefold()
-    return bool(parsed and parsed.weekday() < 5 and any(word in kind for word in ("meeting", "workshop", "bni", "corporate")))
 
 
 def _capture(session: CallSession, state: dict[str, Any], text: str, today: date) -> None:
