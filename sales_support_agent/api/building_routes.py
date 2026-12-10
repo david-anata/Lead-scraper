@@ -50,6 +50,10 @@ from sales_support_agent.api.building_crm_router import (
 from sales_support_agent.api.building_email_webhook_router import (
     router as building_resend_webhook_router,
 )
+from sales_support_agent.api.esign_router import (
+    admin_router as esign_admin_router,
+    public_router as esign_public_router,
+)
 from sales_support_agent.api.building_privacy_router import (
     admin_router as building_privacy_admin_router,
     internal_router as building_privacy_internal_router,
@@ -88,6 +92,8 @@ BUILDING_ROUTERS = (
     building_agreement_readiness_admin_router,
     building_contract_router,
     building_signature_readiness_router,
+    esign_admin_router,
+    esign_public_router,
     building_billing_internal_router,
     building_stripe_webhook_router,
     building_admin_operations_router,

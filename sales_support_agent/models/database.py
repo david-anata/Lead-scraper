@@ -47,6 +47,7 @@ def _register_models() -> None:
     import sales_support_agent.models.entities  # noqa: F401
     import sales_support_agent.models.hr  # noqa: F401  — HR / payroll tables
     import sales_support_agent.models.content  # noqa: F401
+    import sales_support_agent.models.esign  # noqa: F401  — click-to-sign agreements
 
 
 def _normalize_db_url(url: str) -> str:

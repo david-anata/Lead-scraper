@@ -330,6 +330,14 @@ uvicorn sales_support_agent.main:app --host 0.0.0.0 --port 8010 --reload
 
 See the dedicated setup and system diagram in [`sales_support_agent/README.md`](/Users/davidnarayan/Documents/Playground/Lead-scraper/sales_support_agent/README.md).
 
+## Click to sign
+
+Staff send agreements from Building → Click to sign (`/admin/building/click-to-sign`). The signer opens a private expiring link, reviews the PDF, types their name, and checks a box consenting to electronic signature. Anata countersigns on a second private link. Both parties are then emailed the signed PDF, which includes an audit page.
+
+The audit record stores the time, the SHA-256 of the PDF that was reviewed, the signer's email, IP address, and browser, and the consent text. Built-in Arena, equipment rental, and tenant/parking templates are placeholders, not final legal terms. Outside PDFs and Google Docs (exported to PDF when the Building service account can read the Doc) use the same flow. Amendments stay on the original agreement's history.
+
+Signing-link emails go only to the person who must sign. The completed PDF goes only to the signer and the Anata countersigner. This does not notarize an agreement or check a government ID. The schema is created with the normal Building database update and was not applied to production from this change.
+
 No quotes, no trailing slash, and no extra spaces.
 
 ## Replay an unfinished outbound morning batch

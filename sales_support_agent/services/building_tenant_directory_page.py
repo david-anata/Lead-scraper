@@ -92,9 +92,14 @@ def render_tenant_directory_page(
         notices_on = bool(item.get("receives_notices"))
         action = "reactivate" if not active else "deactivate"
         action_label = "Reactivate" if not active else "Deactivate"
+        packet_links = "".join(
+            f'<div><a href="/admin/building/click-to-sign/{_esc(packet.get("id"))}">'
+            f'{_esc(packet.get("title") or "Agreement")}</a></div>'
+            for packet in (item.get("esign_agreements") or [])
+        )
         rows.append(
             f"""<tr>
-              <td><strong>{_esc(item.get("full_name"))}</strong></td>
+              <td><strong>{_esc(item.get("full_name"))}</strong>{packet_links}</td>
               <td>{_esc(item.get("company_name"))}</td>
               <td><a href="mailto:{_esc(item.get("email"))}">{_esc(item.get("email"))}</a></td>
               <td>{_esc(item.get("phone") or "—")}</td>

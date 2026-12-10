@@ -271,6 +271,16 @@ def render_booking_workspace(
     evidence_rows = f"""
       <div><span>Quote</span>{_status(proposal.get("status") or "not_started")}<small>{f"Version {proposal.get('version')} · {proposal.get('currency', 'USD')} {int(proposal.get('amount_cents') or 0) / 100:,.2f}" if proposal else "No frozen quote yet"}</small></div>
       <div><span>Agreement</span>{_status(agreement.get("preparation_status") or reservation.get("agreement_status") or "not_started")}<small>{"Signature verified" if reservation.get("agreement_status") == "signed" else "No signature success is claimed"}</small></div>
+      {"".join(
+          '<div><span>Click to sign</span>'
+          + _status(packet.get("status") or "not_started")
+          + '<small><a href="/admin/building/click-to-sign/'
+          + _esc(packet.get("id"))
+          + '">'
+          + _esc(packet.get("title") or "Agreement")
+          + "</a></small></div>"
+          for packet in (data.get("esign_packets") or [])
+      )}
       <div><span>Payment</span>{_status(reservation.get("deposit_status") or payment.get("status") or "not_started")}<small>{"Cleared evidence recorded" if reservation.get("deposit_status") == "paid" else "Readiness is not payment"}</small></div>
       <div><span>Calendar</span>{_status(calendar.get("status") or "not_started")}<small>{"Projected to the configured calendar" if calendar.get("status") == "synced" else "Agent remains authoritative"}</small></div>
       <div><span>Operations</span>{_status(checklist.get("status") or "not_started")}<small>{_esc(checklist.get("summary") or "No event-day checklist yet")}</small></div>

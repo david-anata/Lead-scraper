@@ -75,6 +75,7 @@ _NAV_SECTIONS = [
         _NavSubpage("building.manage", "Today", "/admin/building", "building"),
         _NavSubpage("building.manage", "Tenants", "/admin/building/tenants", "building_tenants"),
         _NavSubpage("building.manage", "Contracts", "/admin/building/contracts", "building_contracts"),
+        _NavSubpage("building.manage", "Click to sign", "/admin/building/click-to-sign", "building_esign"),
         _NavSubpage("building.content.manage", "Website content", "/admin/building/content", "building_content"),
     ]),
     _NavSection("advertising", "Advertising", "advertising", [
