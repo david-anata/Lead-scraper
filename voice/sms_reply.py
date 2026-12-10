@@ -12,9 +12,10 @@ from voice.screening import looks_like_solicitation
 
 
 RATES = (
-    "Weekend and party Arena rental, plus 7.45% Utah tax: half day up to 6 hours $1,500; "
-    "full day over 6 hours $2,000; full day plus a half day $3,000 for multi-day uses such as markets; "
-    "two full days $3,500. Weekday business events are priced by the team. "
+    "Arena rental is the same on weekdays and weekends, plus 7.45% Utah tax: "
+    "an event night or half day up to 6 hours is $1,500, a full day is $2,000, "
+    "and two full days are $3,500. $2,000 is the full-day price, not a weekend price. "
+    "Weekday events are quieter business events because coworking runs during business hours. "
     "A Saturday Arena event that runs past midnight is within hours. "
     f"{SATURDAY_PAST_MIDNIGHT_LINE} "
     "50% reserves the date after the agreement is signed "
@@ -31,8 +32,8 @@ LATE_SATURDAY = (
 )
 
 HOURS = (
-    "Front desk and visitors: 9:00 a.m. to 4:00 p.m. "
-    "Weekdays are for business events. "
+    "The front desk is not staffed. For a tour or a visit, we book a time. "
+    "Weekdays are for quieter business events because coworking runs during business hours. "
     "Large events and parties are weekends only. "
     "Saturday events may run 8:00 a.m. to midnight, and a Saturday Arena event can run past midnight. "
     "That is within hours, not outside hours. "
@@ -51,7 +52,8 @@ SECURITY = (
 
 PLACE = (
     f"Anata Building, {ADDRESS}. Shared on-site parking. "
-    f"Tours are scheduled; email {PUBLISHED_EMAIL} with a time that works and the team will confirm."
+    f"Tours are booked; email {PUBLISHED_EMAIL} with a time that works and the team will confirm. "
+    "Nobody is waiting at the front desk."
 )
 
 DATE = (

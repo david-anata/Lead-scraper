@@ -47,14 +47,17 @@ def _dollars(text: str) -> set[int]:
 def test_knowledge_file_contains_the_published_rental_rates_and_no_extras() -> None:
     text = KNOWLEDGE_PATH.read_text(encoding="utf-8")
     assert KNOWLEDGE_PATH.is_file()
-    for amount in (1500, 2000, 3000, 3500, 1000, 250, 400, 550, 75, 125, 150):
+    for amount in (1500, 2000, 3500, 250, 400, 550, 75, 125, 150):
         assert f"${amount:,}" in text
-    assert _dollars(text) == {1500, 2000, 1000, 3000, 3500, 250, 400, 550, 75, 125, 150, 2, 4, 800}
+    assert _dollars(text) == {1500, 2000, 3500, 250, 400, 550, 75, 125, 150, 2, 4, 800}
+    assert "$3,000" not in text
+    assert "$1,000" not in text
     assert "1657 N. State Street" in text
     assert "5:00 p.m. to 11:00 p.m." not in text
     assert "8:00 a.m. to midnight" in text
     assert "8:00 a.m. to 10:00 p.m." in text
-    assert "9:00 a.m. to 4:00 p.m." in text
+    assert "9:00 a.m. to 4:00 p.m." not in text
+    assert "front desk is not staffed" in text.casefold()
     assert "a 20x20 (400 sq ft) is $800 per month" in text
     assert "do not take trash out" in text
     assert "BNI" in text
@@ -163,18 +166,20 @@ def test_sms_replies_quote_published_rates_and_do_not_confirm_a_booking() -> Non
         assert "reserved for you" not in reply.lower()
     assert "$1,500" in rates
     assert "$2,000" in rates
+    assert "not a weekend price" in rates
     assert "does not reserve" in rates
-    assert "priced by the team" in rates
+    assert "priced by the team" not in rates
     assert "can't confirm a date" in booked
     assert "8:00 a.m. to midnight" in hours
-    assert "9:00 a.m. to 4:00 p.m." in hours
+    assert "9:00 a.m. to 4:00 p.m." not in hours
+    assert "not staffed" in hours
     assert "5:00 p.m. to 11:00 p.m." not in hours
     assert "no free teardown" in hours
     assert "You set up and reset the room" in rates
     security = reply_to_sms("do we need a security guard?")
     assert "never required" in security
     assert "20%" in security
-    assert reply_to_sms("is there a security deposit and how much").startswith("Weekend")
+    assert reply_to_sms("is there a security deposit and how much").startswith("Arena")
 
 
 def test_spam_calls_are_not_texted_and_sms_summaries_always_can_be() -> None:
@@ -185,7 +190,7 @@ def test_spam_calls_are_not_texted_and_sms_summaries_always_can_be() -> None:
 
 def test_calendar_without_credentials_does_not_invent_availability() -> None:
     calendar = CalendarAvailability(calendar_id="cal", service_account_json="")
-    result = calendar.check("2026-12-01", "party")
+    result = calendar.check("2027-03-06", "party")
     assert result["status"] == "unavailable"
     assert "will confirm" in str(result["speak"])
     assert "open" not in str(result["speak"]).lower() or "do not say the date is open" in str(result["speak"]).lower()
@@ -206,7 +211,7 @@ def test_calendar_hides_event_titles() -> None:
         service_account_json="{}",
         fetch_events=fetch,
     )
-    result = calendar.check("2026-12-01", "party")
+    result = calendar.check("2027-03-06", "party")
     assert result["status"] == "busy"
     assert result["conflict_count"] == 1
     rendered = str(result)
@@ -219,7 +224,7 @@ def test_clear_calendar_day_is_not_a_booking() -> None:
         service_account_json="{}",
         fetch_events=lambda start, end: [],
     )
-    result = calendar.check("2026-12-01", "business")
+    result = calendar.check("2027-03-06", "business")
     assert result["status"] == "clear"
     assert "not reserved" in str(result["speak"])
 
@@ -305,6 +310,8 @@ def test_realtime_session_uses_native_mulaw() -> None:
     assert audio["output"]["format"]["type"] == "audio/pcmu"
     assert "language_hint" not in audio["input"]["transcription"]
     assert audio["output"]["speed"] == 0.95
+    assert event["session"]["turn_detection"]["interrupt_response"] is True
+    assert event["session"]["turn_detection"]["silence_duration_ms"] == 900
     assert "rate" not in audio["input"]["format"]
     names = [tool["name"] for tool in event["session"]["tools"]]
     assert "request_transfer" in names

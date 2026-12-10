@@ -11,6 +11,7 @@ import json
 from typing import Any
 
 from voice.attribution import how_heard_nudge
+from voice.marketplace import is_marketplace_buyer
 from voice.calendar_availability import CalendarAvailability
 from voice.knowledge import anata_inc_facts, building_facts, published_addons, published_rates
 from voice.transfer_brief import absorb_details, missing_transfer_facts
@@ -168,6 +169,14 @@ TOOLS: list[dict[str, Any]] = [
                 },
                 "summary": {"type": "string"},
                 "callback_needed": {"type": "boolean"},
+                "callback_read_back": {
+                    "type": "boolean",
+                    "description": "True only after you read the callback number back and the caller confirmed it.",
+                },
+                "caller_refused_callback": {
+                    "type": "boolean",
+                    "description": "True when they would not give a name or a callback number.",
+                },
                 "caller_name": {"type": "string"},
                 "phone": {"type": "string"},
                 "email": {"type": "string"},
@@ -317,6 +326,38 @@ def _transfer(
     return decision.as_tool_result()
 
 
+def _follow_up_gap(args: dict[str, Any], session: CallSession) -> str:
+    """Ask for a name and a confirmed number before a promised follow-up ends."""
+
+    if session.category == "spam":
+        return ""
+    if not session.callback_needed:
+        return ""
+    if bool(args.get("caller_refused_callback")):
+        return ""
+    name = (session.known_caller_name or session.caller_name).strip()
+    read_back = bool(args.get("callback_read_back")) or session.callback_read_back
+    if name and read_back:
+        session.callback_read_back = True
+        return ""
+    if is_marketplace_buyer(session):
+        number_ask = "the number for David to text"
+        promise = "Say David will text them back."
+    else:
+        number_ask = "the best callback number"
+        promise = "Do not say goodbye yet."
+    missing: list[str] = []
+    if not name:
+        missing.append("their name")
+    missing.append(number_ask)
+    return (
+        f"{promise} This call promised a follow-up. Ask for "
+        + " and ".join(missing)
+        + ". Read the number back, wait until they confirm it, "
+        "then call finish_call again with callback_read_back true."
+    )
+
+
 def _finish(args: dict[str, Any], session: CallSession) -> dict[str, Any]:
     category = normalize_category(str(args.get("category") or session.category))
     blob = " ".join(
@@ -334,6 +375,10 @@ def _finish(args: dict[str, Any], session: CallSession) -> dict[str, Any]:
     # into a lead by the goodbye tool.
     if category == "spam" or session.category not in {"spam", "vendor"}:
         session.category = category
+    for key, target in (("caller_name", "caller_name"), ("phone", "phone"), ("company", "company")):
+        value = args.get(key)
+        if isinstance(value, str) and value.strip():
+            setattr(session, target, value.strip()[:500])
     session.summary = str(args.get("summary") or session.summary)
     if "callback_needed" in args and session.category != "spam":
         session.callback_needed = bool(args.get("callback_needed"))
@@ -358,7 +403,26 @@ def _finish(args: dict[str, Any], session: CallSession) -> dict[str, Any]:
     elif not session.action or session.action == "transfer":
         if not session.transfer_requested:
             session.action = "message"
+    gap = _follow_up_gap(args, session)
+    if gap:
+        return {"saved": True, "category": session.category, "instruction": gap}
     return {"saved": True, "category": session.category, "instruction": "Say a short goodbye."}
+
+
+# xAI realtime server_vad. The API default ends a turn after a short
+# silence (LiveKit's xAI plugin uses 200 ms; the server default is about
+# 500 ms) and keeps a short prefix, which clips the first syllable on
+# 8 kHz µ-law and starts a reply while the caller is still talking.
+# interrupt_response stops generation when speech_started fires. The
+# bridge also clears Twilio's playback buffer and sends response.cancel.
+TURN_DETECTION: dict[str, Any] = {
+    "type": "server_vad",
+    "threshold": 0.4,
+    "prefix_padding_ms": 500,
+    "silence_duration_ms": 900,
+    "create_response": True,
+    "interrupt_response": True,
+}
 
 
 def session_update_event(settings: Settings, instructions: str) -> dict[str, Any]:
@@ -370,7 +434,7 @@ def session_update_event(settings: Settings, instructions: str) -> dict[str, Any
             "voice": settings.xai_voice,
             "instructions": instructions,
             "reasoning": {"effort": "none"},
-            "turn_detection": {"type": "server_vad"},
+            "turn_detection": TURN_DETECTION,
             "audio": {
                 "input": {
                     "format": {"type": "audio/pcmu"},

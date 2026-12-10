@@ -35,7 +35,8 @@ from voice.logging_store import LoggingStore
 from voice.lifecycle import accept_transfer, fail_transfer, finalize_call
 from voice.leads import ensure_call_summary
 from voice.lines import LineContext, normalize_phone, resolve_line
-from voice.notify import TwilioRest, ai_down_callback_text, sms_attention_text, sms_forward_text
+from voice.alert_summary import david_alert_text
+from voice.notify import TwilioRest, sms_attention_text, sms_forward_text
 from voice.security import public_request_url, valid_signature, valid_stream_token
 from voice.session import CallSession, SessionStore
 from voice.settings import Settings
@@ -647,7 +648,11 @@ async def _text_ai_fallback(request: Request, session: CallSession) -> None:
         request.app.state.twilio.send_sms,
         from_number=session.dialed_number,
         to_number=settings.notify_sms_number,
-        body=ai_down_callback_text(session),
+        body=david_alert_text(
+            session,
+            api_key=settings.xai_api_key,
+            model=settings.xai_summary_model,
+        ),
         status_callback=callback,
     )
     if not accepted:

@@ -234,9 +234,8 @@ def test_spam_and_david_and_weekday_price_and_landlord() -> None:
     )
     assert price.status_code == 200
     quoted = _texts_to(sent, "+18015550121")[0]["Body"]
-    assert "1,500" not in quoted
-    assert "1500" not in quoted
-    assert "team" in quoted.casefold()
+    assert "1,500" in quoted
+    assert "weekend price" in quoted.casefold()
 
     legal = _post(
         client,

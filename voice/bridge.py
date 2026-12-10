@@ -21,6 +21,7 @@ from voice.audio import mulaw_frames
 from voice.calendar_availability import CalendarAvailability
 from voice.known_callers import known_greeting
 from voice.lifecycle import begin_transfer, finalize_call
+from voice.marketplace import MARKETPLACE_TEXTBACK_LINE, is_marketplace_buyer
 from voice.screening import DAVID_CALLBACK_LINE
 from voice.lines import parse_known_numbers
 from voice.prompts import build_instructions
@@ -36,7 +37,8 @@ from voice.twiml import (
     caller_hold_twiml,
     resume_twiml,
 )
-from voice.notify import TwilioRest, ai_down_callback_text
+from voice.alert_summary import david_alert_text
+from voice.notify import TwilioRest
 from voice.leads import SupabaseStore, ensure_call_summary
 logger = logging.getLogger(__name__)
 
@@ -162,6 +164,7 @@ class CallBridge:
         if kind == "session.updated" and not self._greeted:
             await self._greet()
         elif kind in {"response.output_audio.delta", "response.audio.delta"}:
+            self._response_done = False
             await self._play(str(event.get("delta") or ""))
         elif kind == "input_audio_buffer.speech_started":
             await self._barge_in()
@@ -238,9 +241,19 @@ class CallBridge:
             )
 
     async def _barge_in(self) -> None:
+        """Stop playback the moment the caller speaks.
+
+        Twilio keeps already-sent audio in a jitter buffer, and xAI can still
+        emit frames after speech starts. Clearing the buffer and cancelling
+        the response is what keeps the receptionist from talking over them.
+        """
+
         self._audio_gen += 1
         if self.stream_sid:
             await self._twilio_send({"event": "clear", "streamSid": self.stream_sid})
+        if not self._response_done:
+            await self._xai_send({"type": "response.cancel"})
+            self._response_done = True
 
     async def _on_function(self, event: dict[str, Any]) -> None:
         self._pending_tools += 1
@@ -455,7 +468,11 @@ class CallBridge:
             self.twilio.send_sms,
             from_number=self.session.dialed_number,
             to_number=self.settings.notify_sms_number,
-            body=ai_down_callback_text(self.session),
+            body=david_alert_text(
+                self.session,
+                api_key=self.settings.xai_api_key,
+                model=self.settings.xai_summary_model,
+            ),
             status_callback=callback,
         )
         if not accepted:
@@ -521,6 +538,8 @@ def _connect_xai(settings: Settings) -> Any:
 def missed_transfer_line(session: CallSession) -> str:
     """Spoken when the on-call leg did not accept. David gets the callback text."""
 
+    if session.asked_for_david and is_marketplace_buyer(session):
+        return MARKETPLACE_TEXTBACK_LINE
     if session.asked_for_david:
         return DAVID_CALLBACK_LINE
     return (
