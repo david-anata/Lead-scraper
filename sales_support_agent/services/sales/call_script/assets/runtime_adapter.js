@@ -425,9 +425,10 @@
 
   var st = {
     session: null, lines: [], lastLineId: 0, rev: 0, patch: null, coachRunning: false,
+    coachError: '', coachRetryable: true, coachErrorShown: '',
     polling: null, failures: 0, ext: { present: false, version: '', status: '' },
     pingTimer: null, busy: false, error: '', afterCall: null, reviewState: '', pitchAt: null,
-    justEnded: false
+    justEnded: false, transcript: '', analysisFailed: false
   };
 
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
@@ -570,9 +571,12 @@
       if (st.lines.length > 400) st.lines = st.lines.slice(-400);
       if (typeof j.lastLineId === 'number') st.lastLineId = Math.max(st.lastLineId, j.lastLineId);
       st.coachRunning = !!j.coachRunning;
+      st.coachError = j.coachError || '';
+      st.coachRetryable = j.coachRetryable !== false;
       if (j.coach && j.coach.rev > st.rev) { st.rev = j.coach.rev; st.patch = j.coach.patch || null; applyPatch(st.patch); }
       if (!st.session || st.session.status === 'ended') stopPolling();
       render();
+      revealCoachError();
     }).catch(function () { st.failures++; render(); });
   }
 
@@ -618,6 +622,8 @@
       st.busy = false; stopPolling(); st.justEnded = true;
       if (st.session) { st.session.status = 'ended'; st.session.endedAt = j.endedAt; }
       var text = (j.transcript || '').trim();
+      st.transcript = text;
+      st.analysisFailed = false;
       if (!text) { st.reviewState = 'empty'; render(); return; }
       if (!/^Prospect:/m.test(text)) { st.reviewState = 'noprospect'; render(); return; }
       var ok = window.SS && window.SS.liveReview ? window.SS.liveReview(text, 'Live call: ' + (CFG.label || 'prospect')) : false;
@@ -634,8 +640,36 @@
   }
   document.addEventListener('ss:aianalyzed', function (e) {
     if (!st.justEnded) return;
+    st.analysisFailed = false;
     runAfterCall(e.detail && e.detail.analysis);
   });
+  document.addEventListener('ss:aifailed', function () {
+    if (!st.justEnded) return;
+    st.analysisFailed = true;
+    if (st.afterCall && st.afterCall.clickup && st.afterCall.clickup.ok) {
+      st.reviewState = 'done';
+      render();
+      return;
+    }
+    st.reviewState = 'saving';
+    render();
+    api('/after-call', { method: 'POST', body: { analysis: {}, analysisFailed: true, offer: offerKey() } }).then(function (j) {
+      st.afterCall = j.steps || {};
+      st.reviewState = 'done';
+      render();
+    }).catch(function (e) { st.reviewState = 'failed'; st.error = e.message; render(); });
+  });
+  function revealCoachError() {
+    if (!st.coachError || st.coachErrorShown === st.coachError) return;
+    st.coachErrorShown = st.coachError;
+    var tab = document.getElementById('tab-flow');
+    if (tab && tab.getAttribute('aria-selected') !== 'true') tab.click();
+    var rail = document.getElementById('rail');
+    if (rail && window.innerWidth < 1280 && !rail.classList.contains('open')) {
+      var opener = document.querySelector('.railbtn');
+      if (opener) opener.click();
+    }
+  }
 
   /* ---- Rendering ---- */
   function mmss(ms) {
@@ -696,7 +730,7 @@
     h += '<div class="lv-head"><span class="lv-dot' + (live ? ' on' : '') + '" aria-hidden="true"></span><h3>' + (live ? 'Live' : 'Armed') + '</h3>';
     h += '<span class="lv-timer" data-lvtimer>' + mmss(since(s.firstAudioAt || s.startedAt)) + '</span>';
     if (live) { var dm = discoveryMin(); h += '<span class="lv-pill ' + (dm >= 20 ? 'ok' : '') + '">Discovery ' + dm + ' of 20 min</span>'; }
-    if (st.coachRunning) h += '<span class="lv-pill">Coach reading</span>';
+    if (st.coachRunning && !st.coachError) h += '<span class="lv-pill">Coach reading</span>';
     if (st.failures >= 2) h += '<span class="lv-pill bad">Live paused, retrying</span>';
     h += '</div>';
     if (!live) {
@@ -705,6 +739,13 @@
       if (!extReady()) h += installHelp();
       h += '<div class="lv-btns"><button type="button" class="lv-btn sec" data-lvrearm>Send to Tape again</button><button type="button" class="lv-btn sec" data-lvend>Cancel</button></div>';
       return h;
+    }
+    if (st.coachError) {
+      var stopped = !st.coachRetryable;
+      h += '<div class="lv-card ' + (stopped ? 'blocked' : 'guard') + '" role="alert"><div class="k">' +
+        (stopped ? 'Coach stopped' : 'Coach delayed') + '</div><p>' + esc(st.coachError) + '</p>' +
+        (stopped ? '<div class="lv-btns"><button type="button" class="lv-btn" data-lvcoachretry>Retry coach</button></div>' : '') +
+        '</div>';
     }
     if (!s.consentAt) h += '<div class="lv-card consent"><div class="k">Consent</div><div class="say">Say: "Quick note, this call is recorded."</div><div class="lv-btns"><button type="button" class="lv-btn" data-lvconsent>Said it</button></div></div>';
     var heardProspect = st.lines.some(function (l) { return l.speaker === 'prospect'; });
@@ -763,14 +804,18 @@
   }
   function endedHTML() {
     var h = '<div class="lv-head"><span class="lv-dot" aria-hidden="true"></span><h3>Call ended</h3></div>';
-    if (st.reviewState === 'running') h += '<p>Scoring the call from the transcript. The review panel shows progress.</p>';
+    if (st.analysisFailed && st.reviewState === 'done') h += '<p role="alert">The transcript review did not finish. ClickUp was still updated. The recap and the day-10 review wait until the review succeeds.</p>';
+    else if (st.reviewState === 'running') h += '<p>Scoring the call from the transcript. The review panel shows progress.</p>';
     else if (st.reviewState === 'saving') h += '<p>Updating ClickUp, drafting the recap and setting the day-10 review.</p>';
     else if (st.reviewState === 'empty') h += '<p>No transcript was captured for this call, so there is nothing to review.</p>';
     else if (st.reviewState === 'noprospect') h += '<p>Only your side was captured, so there was nothing to review and nothing was sent to ClickUp. For a solo test, join the Meet from your phone and play the prospect there.</p>';
     else if (st.reviewState === 'unavailable') h += '<p>Ask Claude is off on this agent, so the automatic review can\'t run. Use End call &amp; review to log the call by hand.</p>';
     else if (st.reviewState === 'failed') h += '<p>The after-call steps didn\'t finish.</p><div class="lv-btns"><button type="button" class="lv-btn" data-lvafter>Retry</button></div>';
     if (st.afterCall) {
-      h += '<ul class="lv-list lv-steps">' + stepLine('Review', { ok: true, note: 'Saved to your coaching dashboard' }) + stepLine('ClickUp', st.afterCall.clickup) + stepLine('Recap', st.afterCall.recap) + stepLine('Day-10 review', st.afterCall.day10) + '</ul>';
+      var reviewStep = st.analysisFailed
+        ? { ok: false, error: 'The transcript review did not finish.' }
+        : { ok: true, note: 'Saved to your coaching dashboard' };
+      h += '<ul class="lv-list lv-steps">' + stepLine('Review', reviewStep) + stepLine('ClickUp', st.afterCall.clickup) + stepLine('Recap', st.afterCall.recap) + stepLine('Day-10 review', st.afterCall.day10) + '</ul>';
     }
     h += '<div class="lv-btns"><button type="button" class="lv-btn sec" data-lvnew>Start live call</button></div>';
     return h;
@@ -808,7 +853,22 @@
     if (t.closest('[data-lvrearm]')) { rearm(); return; }
     if (t.closest('[data-lvconsent]')) { consent(); return; }
     if (t.closest('[data-lvend]')) { endCall(); return; }
-    if (t.closest('[data-lvafter]')) { if (st.lastAnalysis) runAfterCall(st.lastAnalysis); return; }
+    if (t.closest('[data-lvcoachretry]')) {
+      api('/live/coach-retry', { method: 'POST', body: {} }).then(function () {
+        st.coachErrorShown = '';
+        poll();
+      }).catch(function (e) { st.error = e.message; render(); });
+      return;
+    }
+    if (t.closest('[data-lvafter]')) {
+      if (st.lastAnalysis) { runAfterCall(st.lastAnalysis); return; }
+      if (st.analysisFailed && st.transcript && window.SS && window.SS.liveReview) {
+        st.reviewState = 'running';
+        render();
+        window.SS.liveReview(st.transcript, 'Live call: ' + (CFG.label || 'prospect'));
+      }
+      return;
+    }
     if (t.closest('[data-lvraised]')) { var tb = document.getElementById('tab-raised'); if (tb) tb.click(); return; }
     var sl = t.closest('[data-lvslide]');
     if (sl && window.SS && window.SS.deck) { window.SS.deck.open(Number(sl.dataset.lvslide)); return; }
@@ -832,9 +892,12 @@
         (j.lines || []).forEach(function (l) { st.lines.push(l); });
         st.lastLineId = j.lastLineId || 0;
         if (j.coach) { st.rev = j.coach.rev; st.patch = j.coach.patch; applyPatch(st.patch); }
+        st.coachError = j.coachError || '';
+        st.coachRetryable = j.coachRetryable !== false;
         startPolling();
       }
       render();
+      revealCoachError();
     }).catch(function () { render(); });
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function () { boot(0); }); else boot(0);

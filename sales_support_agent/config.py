@@ -9,6 +9,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
+from sales_support_agent.vercel_runtime import is_vercel_runtime
+
 
 ACTIVE_FOLLOW_UP_STATUSES = (
     "new lead",
@@ -429,6 +431,12 @@ def _default_db_url() -> str:
     return f"sqlite:///{runtime_dir / 'sales_support_agent.sqlite3'}"
 
 
+def _default_website_ops_root() -> str:
+    """Writable website-ops directory. Vercel functions cannot create ``runtime/``."""
+
+    return "/tmp/website_ops" if is_vercel_runtime() else "runtime/website_ops"
+
+
 def load_settings() -> Settings:
     gmail_access_token = os.getenv("GMAIL_ACCESS_TOKEN", "").strip()
     gmail_client_id = os.getenv("GMAIL_CLIENT_ID", "").strip()
@@ -576,11 +584,8 @@ def load_settings() -> Settings:
             or "runtime/fulfillment_cs_reports"
         ),
         website_ops_root=Path(
-            os.getenv(
-                "WEBSITE_OPS_ROOT",
-                "/tmp/website_ops" if os.getenv("VERCEL") else "runtime/website_ops",
-            ).strip()
-            or ("/tmp/website_ops" if os.getenv("VERCEL") else "runtime/website_ops")
+            os.getenv("WEBSITE_OPS_ROOT", _default_website_ops_root()).strip()
+            or _default_website_ops_root()
         ),
         website_ops_site_urls=_parse_csv_tuple(
             os.getenv(

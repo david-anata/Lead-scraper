@@ -7,7 +7,6 @@ Campaign names come from GET /api/v2/campaigns. Nothing here sends email.
 from __future__ import annotations
 
 import logging
-import os
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable, Optional
 
@@ -47,7 +46,9 @@ def ensure_table(engine) -> None:
 
     if engine is None:
         return
-    if os.getenv("VERCEL") and getattr(getattr(engine, "dialect", None), "name", "") == "postgresql":
+    from sales_support_agent.vercel_runtime import is_vercel_runtime
+
+    if is_vercel_runtime() and getattr(getattr(engine, "dialect", None), "name", "") == "postgresql":
         return
     with engine.begin() as conn:
         conn.execute(text(_CREATE))

@@ -304,9 +304,12 @@ def build_messages(
 
 def _call_claude(system: list[dict], messages: list[dict], model: str) -> str:
     from sales_support_agent.services.llm_client import llm_available, llm_client
+    from sales_support_agent.vercel_runtime import is_vercel_runtime
 
     key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
     if not llm_available(api_key=key):
+        if is_vercel_runtime():
+            raise CoachError("No AI Gateway token on Vercel.")
         raise CoachError("No AI Gateway token and no ANTHROPIC_API_KEY.")
     client = llm_client(caller="call_coach", api_key=key)
     msg = client.messages.create(model=model, max_tokens=2000, system=system, messages=messages)
@@ -317,6 +320,140 @@ def model_name() -> str:
     return os.getenv("SALES_CALL_LIVE_MODEL", "").strip() or DEFAULT_MODEL
 
 
+def _error_key(session_id: str) -> str:
+    return f"call_coach_error:{session_id}"
+
+
+def current_error(session_id: str) -> Optional[dict]:
+    """Stored coach failure for this live session, or None."""
+
+    from sales_support_agent.models.database import kv_get_json
+
+    data = kv_get_json(_error_key(session_id))
+    if not isinstance(data, dict):
+        return None
+    message = str(data.get("message") or "").strip()
+    if not message:
+        return None
+    try:
+        attempts = int(data.get("attempts") or 0)
+    except (TypeError, ValueError):
+        attempts = 0
+    return {
+        "message": message,
+        "retryable": bool(data.get("retryable", True)),
+        "attempts": attempts,
+    }
+
+
+def retries_blocked(session_id: str) -> bool:
+    """True when the last failure will not fix itself until a person retries."""
+
+    record = current_error(session_id)
+    return bool(record and not record["retryable"])
+
+
+def clear_coach_error(session_id: str) -> None:
+    from sales_support_agent.models.database import kv_set
+
+    kv_set(_error_key(session_id), "")
+
+
+def _exception_chain(exc: BaseException) -> list[BaseException]:
+    chain: list[BaseException] = []
+    current: Optional[BaseException] = exc
+    seen: set[int] = set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        chain.append(current)
+        current = current.__cause__ or current.__context__
+    return chain
+
+
+def _status_code(exc: BaseException) -> Optional[int]:
+    for item in _exception_chain(exc):
+        for attr in ("status_code", "status"):
+            value = getattr(item, attr, None)
+            if isinstance(value, int) and 100 <= value <= 599:
+                return value
+        response = getattr(item, "response", None)
+        code = getattr(response, "status_code", None)
+        if isinstance(code, int) and 100 <= code <= 599:
+            return code
+    return None
+
+
+def _error_text(exc: BaseException) -> str:
+    parts: list[str] = []
+    for item in _exception_chain(exc):
+        parts.append(str(item))
+        body = getattr(item, "body", None)
+        if body:
+            parts.append(str(body))
+    return " ".join(parts).lower()
+
+
+def failure_is_retryable(exc: BaseException) -> bool:
+    """False for errors that another attempt in a few seconds will not fix.
+
+    HTTP 400 (including a low credit balance) and 401 are the examples. A
+    missing gateway token is the same kind of stop.
+    """
+
+    text = _error_text(exc)
+    status = _status_code(exc)
+    if "credit balance" in text or ("credit" in text and "low" in text):
+        return False
+    if status in (400, 401, 402, 403):
+        return False
+    if "no ai gateway token" in text:
+        return False
+    return True
+
+
+def coach_error_message(exc: BaseException) -> str:
+    """Plain text for the call coach page. Never includes the raw exception."""
+
+    text = _error_text(exc)
+    status = _status_code(exc)
+    if "credit balance" in text or ("credit" in text and "low" in text):
+        return (
+            "The live coach stopped because the AI account is out of credits. "
+            "It will not try again until you press Retry."
+        )
+    if "no ai gateway token" in text or status in (401, 403):
+        return (
+            "The live coach stopped because this server cannot reach the AI gateway. "
+            "It will not try again until you press Retry."
+        )
+    if status == 400:
+        return (
+            "The live coach stopped because the AI request was rejected. "
+            "It will not try again until you press Retry."
+        )
+    if not failure_is_retryable(exc):
+        return "The live coach stopped. It will not try again until you press Retry."
+    return "The live coach could not finish this update. It will try again shortly."
+
+
+def _remember_failure(session: Session, live: SalesCallLiveSession, exc: BaseException) -> None:
+    from sales_support_agent.models.database import kv_set_json
+
+    previous = current_error(live.id) or {}
+    attempts = int(previous.get("attempts") or 0) + 1
+    retryable = failure_is_retryable(exc)
+    kv_set_json(
+        _error_key(live.id),
+        {
+            "message": coach_error_message(exc),
+            "retryable": retryable,
+            "attempts": attempts,
+        },
+    )
+    seconds = live_svc.backoff_seconds(attempts) if retryable else live_svc.COACH_MANUAL_HOLD_SECONDS
+    live_svc.hold_lease(session, live, seconds)
+
+
 def run_pass(
     session: Session,
     live: SalesCallLiveSession,
@@ -324,7 +461,14 @@ def run_pass(
     *,
     caller: Optional[Callable[[list, list, str], str]] = None,
 ) -> Optional[SalesCallCoachEvent]:
-    """Run one pass if the lease is free. Returns the stored event or None."""
+    """Run one pass if the lease is free. Returns the stored event or None.
+
+    A failed pass keeps the lease. Retryable failures wait 10, 20, 40 seconds
+    and so on, capped at 120. Failures that will not fix themselves wait until
+    someone clears the hold.
+    """
+    if retries_blocked(live.id):
+        return None
     if not live_svc.try_acquire_lease(session, live):
         return None
     upto = live_svc.last_line_id(session, live.id)
@@ -356,10 +500,17 @@ def run_pass(
         )
         session.add(event)
         session.flush()
+        clear_coach_error(live.id)
         live_svc.release_lease(session, live, line_id=upto)
         return event
     except Exception as exc:
-        logger.warning("live coach pass failed for %s: %s", live.id, exc)
-        session.rollback()
-        live_svc.release_lease(session, live)
+        logger.error("live coach pass failed for %s: %s", live.id, type(exc).__name__)
+        try:
+            session.rollback()
+        except Exception:  # noqa: BLE001
+            logger.exception("live coach rollback failed for %s", live.id)
+        try:
+            _remember_failure(session, live, exc)
+        except Exception:  # noqa: BLE001
+            logger.exception("live coach could not record the failure for %s", live.id)
         return None

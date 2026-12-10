@@ -992,6 +992,7 @@ flowchart LR
 ## Notes
 
 - ClickUp remains the source of truth.
+- On Vercel, model calls use the AI Gateway only. A missing gateway token or a gateway error is reported and is not sent to Anthropic with `ANTHROPIC_API_KEY`. Local development still uses that key. The live coach keeps its lease and backs off after a failed pass, and stops until someone presses Retry when the error will not fix itself. If the post-call transcript review fails, the ClickUp meeting log still runs.
 - The local database exists only for audit logs, dedupe, and automation memory.
 - Phase 1 uses Monday-Friday business-day logic and does not implement holiday calendars.
 - Instantly can push conversation events directly into the native webhook endpoint.

@@ -114,7 +114,9 @@ def _maybe_analytics_backfill() -> dict[str, Any] | None:
     Vercel Cron already authenticates this route. The backfill does not send mail.
     """
 
-    if not os.getenv("VERCEL"):
+    from sales_support_agent.vercel_runtime import is_vercel_runtime
+
+    if not is_vercel_runtime():
         return None
     try:
         from sales_support_agent.models.database import get_engine

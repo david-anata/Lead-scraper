@@ -139,10 +139,28 @@ def _comment(tracker: SalesCallTracker, analysis: dict, offer: str) -> str:
     return _txt("\n".join(lines), 9000)
 
 
-def _clickup_step(client, tracker: SalesCallTracker, analysis: dict, offer: str) -> dict:
+def _analysis_failed_comment(tracker: SalesCallTracker) -> str:
+    lines = [
+        "Live call ended (Anata Call Script)",
+        "The transcript review did not finish, so the notes and recap were not written.",
+        "The meeting was still logged on this task.",
+        "",
+        f"Tracker: {agent_url()}/admin/sales/call/{tracker.id}",
+    ]
+    return _txt("\n".join(lines), 9000)
+
+
+def _clickup_step(
+    client,
+    tracker: SalesCallTracker,
+    analysis: dict,
+    offer: str,
+    *,
+    analysis_failed: bool = False,
+) -> dict:
     task = find_task(client, tracker, analysis)
     pitched = str(analysis.get("pitch") or "none") != "none"
-    status = status_for(str(analysis.get("outcome") or ""), pitched)
+    status = "" if analysis_failed else status_for(str(analysis.get("outcome") or ""), pitched)
     created = False
     if task is None:
         name = tracker.company or tracker.prospect_name or str(analysis.get("prospect") or "New lead")
@@ -159,7 +177,8 @@ def _clickup_step(client, tracker: SalesCallTracker, analysis: dict, offer: str)
         client.set_custom_field_value(task_id, FIELD_VALUE, OFFER_VALUE[offer])
         client.set_custom_field_value(task_id, FIELD_SERVICES, OFFER_LABEL[offer])
     client.set_custom_field_value(task_id, FIELD_MEETING_SET, True)
-    client.create_task_comment(task_id, _comment(tracker, analysis, offer))
+    comment = _analysis_failed_comment(tracker) if analysis_failed else _comment(tracker, analysis, offer)
+    client.create_task_comment(task_id, comment)
     return {
         "ok": True,
         "taskId": task_id,
@@ -220,10 +239,18 @@ def run_after_call(
     clickup_client,
     gmail_client,
     when: Optional[datetime] = None,
+    analysis_failed: bool = False,
 ) -> dict:
-    """Run every step that hasn't succeeded yet; return all step results."""
+    """Run every step that hasn't succeeded yet; return all step results.
+
+    When the transcript review failed, the ClickUp meeting log still runs.
+    The recap and the day-10 review need that review, so they wait.
+    """
     if not isinstance(analysis, dict):
-        raise ValueError("analysis must be an object.")
+        if analysis_failed:
+            analysis = {}
+        else:
+            raise ValueError("analysis must be an object.")
     offer = offer if offer in OFFER_VALUE else "none"
     when = when or datetime.now(timezone.utc)
     stored = dict(live.after_call_json or {})
@@ -242,11 +269,30 @@ def run_after_call(
 
     if not done("clickup"):
         try:
-            steps["clickup"] = _clickup_step(clickup_client, tracker, analysis, offer)
+            steps["clickup"] = _clickup_step(
+                clickup_client, tracker, analysis, offer, analysis_failed=analysis_failed
+            )
         except Exception as exc:
             logger.warning("after-call clickup failed: %s", exc)
             steps["clickup"] = {"ok": False, "error": str(exc)[:300]}
     crm = steps.get("clickup") or {}
+
+    if analysis_failed:
+        if not done("recap"):
+            steps["recap"] = {"ok": False, "skipped": True, "error": "Waiting on the transcript review."}
+        if not done("day10"):
+            steps["day10"] = {"ok": False, "skipped": True, "error": "Waiting on the transcript review."}
+        stored.update({
+            "steps": steps,
+            "offer": offer,
+            "outcome": "",
+            "analysisFailed": True,
+            "updatedAt": when.isoformat(),
+        })
+        live.after_call_json = stored
+        flag_modified(live, "after_call_json")
+        session.flush()
+        return steps
 
     if not done("day10"):
         if not crm.get("ok"):
@@ -265,7 +311,13 @@ def run_after_call(
             logger.warning("after-call recap failed: %s", exc)
             steps["recap"] = {"ok": False, "error": str(exc)[:300]}
 
-    stored.update({"steps": steps, "offer": offer, "outcome": str(analysis.get("outcome") or ""), "updatedAt": when.isoformat()})
+    stored.update({
+        "steps": steps,
+        "offer": offer,
+        "outcome": str(analysis.get("outcome") or ""),
+        "analysisFailed": False,
+        "updatedAt": when.isoformat(),
+    })
     live.after_call_json = stored
     flag_modified(live, "after_call_json")
     session.flush()

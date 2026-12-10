@@ -15,6 +15,8 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 from sqlalchemy.pool import NullPool
 
+from sales_support_agent.vercel_runtime import is_vercel_runtime as _is_vercel_runtime
+
 logger = logging.getLogger(__name__)
 
 
@@ -63,22 +65,6 @@ def _normalize_db_url(url: str) -> str:
     if url.startswith("postgresql://"):
         url = "postgresql+psycopg2://" + url[len("postgresql://"):]
     return url
-
-
-def _is_vercel_runtime() -> bool:
-    """True when this process is a Vercel function.
-
-    The legacy ``VERCEL`` flag is not set on every services runtime. The
-    other Vercel variables, and the runtime directory the function is
-    unpacked into, are enough to recognize it.
-    """
-
-    if any(
-        os.getenv(name)
-        for name in ("VERCEL", "VERCEL_ENV", "VERCEL_URL", "VERCEL_REGION")
-    ):
-        return True
-    return os.path.isdir("/var/task/_vendor/vercel_runtime")
 
 
 def _schema_privilege_error(exc: BaseException) -> bool:

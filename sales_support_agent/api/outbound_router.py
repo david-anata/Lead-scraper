@@ -2921,8 +2921,9 @@ async def outbound_enrich_test(request: Request) -> Response:
         limit = 10
     _ENRICH_TEST.update(running=True, report=None, error="",
                         started=datetime.now(timezone.utc).isoformat(timespec="seconds"))
-    import os
-    if os.getenv("VERCEL"):
+    from sales_support_agent.vercel_runtime import is_vercel_runtime
+
+    if is_vercel_runtime():
         # Serverless: work after the response is cut off, and memory is not
         # shared between requests. Run inside the request and return the report.
         from starlette.concurrency import run_in_threadpool
