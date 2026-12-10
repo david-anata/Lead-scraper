@@ -729,6 +729,9 @@ html.deck-resizing,html.deck-resizing *{cursor:col-resize!important;user-select:
 .lv-card .lv-btn.sec{background:var(--paper)}
 .lv-card.pitch{background:var(--t-green-bg);border-color:var(--t-green)}
 .lv-card.guard{background:var(--t-orange-bg);border-color:var(--t-orange)}
+.lv-card.blocked{background:var(--t-red-bg);border-color:var(--t-red)}
+.lv-card.blocked .k{color:var(--t-red)}
+.lv-card.blocked p{margin:4px 0 0;color:var(--ink);font-size:14px;font-weight:600;line-height:1.45}
 .lv-card.consent{background:var(--t-gold-bg);border-color:var(--t-gold)}
 .lv-row{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
 .lv-list{margin:0;padding:0;list-style:none;display:grid;gap:6px}
@@ -4624,7 +4627,10 @@ nav a[data-sid].live-done .nn::after{content:"✓";font-size:12px}
     } catch(e){
       running = null;
       if (go){ go.disabled = false; go.textContent = 'Analyze call'; } if (stop) stop.hidden = true;
-      if (!e || e.code !== 'cancelled') setStat(sampleErr(e && e.code), true); else setStat('Stopped.');
+      if (!e || e.code !== 'cancelled') {
+        setStat(sampleErr(e && e.code), true);
+        document.dispatchEvent(new CustomEvent('ss:aifailed', {detail:{code:(e && e.code) || ''}}));
+      } else setStat('Stopped.');
       if (e && (e.code === 'not_granted' || e.code === 'sampling_disabled')){ sampleFn = null; }
     }
   }

@@ -415,6 +415,53 @@ def release_lease(session: Session, live: SalesCallLiveSession, *, line_id: Opti
     session.refresh(live)
 
 
+# First failure waits 10s, then 20, 40, 80, and 120 after that.
+COACH_BACKOFF_BASE_SECONDS = 10
+COACH_BACKOFF_CAP_SECONDS = 120
+# A failure that will not fix itself holds the lease until a person retries.
+COACH_MANUAL_HOLD_SECONDS = 365 * 24 * 60 * 60
+
+
+def backoff_seconds(attempt: int) -> int:
+    """Seconds to keep the coach lease after a retryable failure.
+
+    ``attempt`` is 1-based. The sequence is 10, 20, 40, ... capped at 120.
+    """
+
+    step = max(1, int(attempt))
+    return min(COACH_BACKOFF_CAP_SECONDS, COACH_BACKOFF_BASE_SECONDS * (2 ** (step - 1)))
+
+
+def hold_lease(session: Session, live: SalesCallLiveSession, seconds: int) -> None:
+    """Keep the existing coach lease so the next pass waits.
+
+    Does not advance ``last_coach_line_id``, so the same lines are retried.
+    """
+
+    until = now_utc() + timedelta(seconds=max(1, int(seconds)))
+    session.execute(
+        update(SalesCallLiveSession)
+        .where(SalesCallLiveSession.id == live.id)
+        .values(coach_lease_until=until)
+        .execution_options(synchronize_session=False)
+    )
+    session.commit()
+    session.refresh(live)
+
+
+def release_coach_hold(session: Session, live: SalesCallLiveSession) -> None:
+    """Drop a backoff or manual hold so the next poll can run a pass."""
+
+    session.execute(
+        update(SalesCallLiveSession)
+        .where(SalesCallLiveSession.id == live.id)
+        .values(coach_lease_until=None, last_coach_at=None)
+        .execution_options(synchronize_session=False)
+    )
+    session.commit()
+    session.refresh(live)
+
+
 def coach_due(session: Session, live: SalesCallLiveSession, *, min_interval: int = 10) -> bool:
     if live.status != STATUS_LIVE:
         return False

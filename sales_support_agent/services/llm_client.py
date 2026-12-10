@@ -1,11 +1,10 @@
 """One Anthropic client for every model call.
 
-On Vercel, calls go to the AI Gateway (https://ai-gateway.vercel.sh) with
-VERCEL_OIDC_TOKEN. Gateway model ids are the live provider/model slugs.
+On Vercel, calls go only to the AI Gateway (https://ai-gateway.vercel.sh)
+with the OIDC token. Gateway model ids are the live provider/model slugs.
 A cheaper model from another provider is configured as a gateway fallback.
-If the gateway errors, or the OIDC token is missing, the same call is sent
-to Anthropic with ANTHROPIC_API_KEY. If both fail, LLMError is raised so
-each caller can keep its own fallback.
+A missing OIDC token or a gateway error raises LLMError. The direct
+ANTHROPIC_API_KEY is used only off Vercel, for local development.
 """
 
 from __future__ import annotations
@@ -15,6 +14,8 @@ import logging
 import os
 import threading
 from typing import Any, Callable, Mapping, Optional
+
+from sales_support_agent.vercel_runtime import is_vercel_runtime
 
 logger = logging.getLogger(__name__)
 
@@ -36,7 +37,7 @@ _GATEWAY_FALLBACK = {
 
 
 class LLMError(RuntimeError):
-    """The gateway and the direct Anthropic key could not complete the call."""
+    """The model call could not be completed on the route this process is allowed to use."""
 
 
 # Request middleware stores the x-vercel-oidc-token header here. Raw threads
@@ -110,13 +111,17 @@ def start_background_thread(
 
 
 def llm_available(*, api_key: Optional[str] = None) -> bool:
-    """True when a gateway token or a direct Anthropic key is present."""
+    """True when this process can complete a model call.
 
+    On Vercel that means an OIDC token for the AI Gateway. A direct
+    Anthropic key does not count there. Off Vercel, the direct key does.
+    """
+
+    if is_vercel_runtime():
+        return bool(_oidc_token())
     if (api_key or "").strip():
         return True
-    if (os.getenv("ANTHROPIC_API_KEY") or "").strip():
-        return True
-    return bool(os.getenv("VERCEL") and _oidc_token())
+    return bool((os.getenv("ANTHROPIC_API_KEY") or "").strip())
 
 
 def _direct_key(api_key: Optional[str]) -> str:
@@ -203,12 +208,21 @@ def _invoke_sdk(*, credential: str, gateway: bool, caller: str, kwargs: dict[str
 
 
 def create_message(*, caller: str, api_key: Optional[str] = None, **kwargs: Any) -> Any:
-    """Send one Messages request. Gateway first on Vercel, then the direct key."""
+    """Send one Messages request.
 
-    oidc = _oidc_token()
-    on_vercel = bool(os.getenv("VERCEL"))
-    gateway_error: Optional[BaseException] = None
-    if on_vercel and oidc:
+    On Vercel the call uses the AI Gateway and never the direct key. Off
+    Vercel it uses the direct key.
+    """
+
+    if is_vercel_runtime():
+        _last_route.set("gateway")
+        oidc = _oidc_token()
+        if not oidc:
+            logger.error(
+                "[llm] caller=%s has no OIDC token; refusing the direct Anthropic key",
+                caller,
+            )
+            raise LLMError("No AI Gateway token on Vercel.")
         try:
             message = _invoke_sdk(
                 credential=oidc,
@@ -216,14 +230,13 @@ def create_message(*, caller: str, api_key: Optional[str] = None, **kwargs: Any)
                 caller=caller,
                 kwargs=dict(kwargs),
             )
-            _last_route.set("gateway")
-            return message
         except Exception as exc:  # noqa: BLE001
-            gateway_error = exc
-            logger.warning("[llm] gateway failed for %s: %s", caller, type(exc).__name__)
-    elif on_vercel:
-        logger.warning("[llm] OIDC token missing for %s", caller)
+            logger.error("[llm] caller=%s gateway call failed: %s", caller, type(exc).__name__)
+            raise LLMError("AI Gateway failed.") from exc
+        logger.info("[llm] route=gateway caller=%s", caller)
+        return message
 
+    _last_route.set("direct")
     key = _direct_key(api_key)
     try:
         message = _invoke_sdk(
@@ -232,17 +245,13 @@ def create_message(*, caller: str, api_key: Optional[str] = None, **kwargs: Any)
             caller=caller,
             kwargs=dict(kwargs),
         )
-        _last_route.set("direct")
-        return message
     except Exception as exc:  # noqa: BLE001
-        if gateway_error is not None:
-            raise LLMError("AI Gateway and the direct Anthropic key both failed.") from exc
+        logger.error("[llm] caller=%s direct call failed: %s", caller, type(exc).__name__)
         if not key and "could not resolve authentication" in str(exc).lower():
             raise LLMError("No AI Gateway token and no ANTHROPIC_API_KEY.") from exc
-        if gateway_error is None and not key and not on_vercel:
-            if "could not resolve authentication" in str(exc).lower():
-                raise LLMError("No AI Gateway token and no ANTHROPIC_API_KEY.") from exc
         raise
+    logger.info("[llm] route=direct caller=%s", caller)
+    return message
 
 
 def post_messages(
@@ -254,66 +263,65 @@ def post_messages(
 ) -> dict[str, Any]:
     """POST /v1/messages for tool calls the SDK shape does not wrap.
 
-    Same gateway-then-direct rule as create_message. Returns the JSON body.
+    Same route rule as create_message. Returns the JSON body.
     """
 
     import requests
 
     body = dict(payload)
-    oidc = _oidc_token()
-    on_vercel = bool(os.getenv("VERCEL"))
-    gateway_error: Optional[BaseException] = None
-    if on_vercel and oidc:
+    headers = {
+        "anthropic-version": "2023-06-01",
+        "content-type": "application/json",
+        "ai-reporting-tags": ",".join(_tags(caller)),
+    }
+    if is_vercel_runtime():
+        _last_route.set("gateway")
+        oidc = _oidc_token()
+        if not oidc:
+            logger.error(
+                "[llm] caller=%s has no OIDC token; refusing the direct Anthropic key",
+                caller,
+            )
+            raise LLMError("No AI Gateway token on Vercel.")
         gateway_body = dict(body)
         gateway_body["model"] = _gateway_model(str(body.get("model") or HAIKU))
         gateway_body.update({k: v for k, v in _gateway_body(gateway_body["model"], caller, None).items()})
+        headers["x-api-key"] = oidc
         try:
             response = requests.post(
                 f"{GATEWAY_BASE_URL}/v1/messages",
-                headers={
-                    "x-api-key": oidc,
-                    "anthropic-version": "2023-06-01",
-                    "content-type": "application/json",
-                    "ai-reporting-tags": ",".join(_tags(caller)),
-                },
+                headers=headers,
                 json=gateway_body,
                 timeout=timeout,
             )
             response.raise_for_status()
             data = response.json()
-            _last_route.set("gateway")
-            return data if isinstance(data, dict) else {}
         except Exception as exc:  # noqa: BLE001
-            gateway_error = exc
-            logger.warning("[llm] gateway failed for %s: %s", caller, type(exc).__name__)
-    elif on_vercel:
-        logger.warning("[llm] OIDC token missing for %s", caller)
+            logger.error("[llm] caller=%s gateway call failed: %s", caller, type(exc).__name__)
+            raise LLMError("AI Gateway failed.") from exc
+        logger.info("[llm] route=gateway caller=%s", caller)
+        return data if isinstance(data, dict) else {}
 
+    _last_route.set("direct")
     key = _direct_key(api_key)
-    if key:
-        try:
-            response = requests.post(
-                f"{DIRECT_BASE_URL}/v1/messages",
-                headers={
-                    "x-api-key": key,
-                    "anthropic-version": "2023-06-01",
-                    "content-type": "application/json",
-                    "ai-reporting-tags": ",".join(_tags(caller)),
-                },
-                json=body,
-                timeout=timeout,
-            )
-            response.raise_for_status()
-            data = response.json()
-            _last_route.set("direct")
-            return data if isinstance(data, dict) else {}
-        except Exception as exc:  # noqa: BLE001
-            if gateway_error is None:
-                raise
-            raise LLMError("AI Gateway and the direct Anthropic key both failed.") from exc
-    if gateway_error is not None:
-        raise LLMError("AI Gateway failed and ANTHROPIC_API_KEY is not set.") from gateway_error
-    raise LLMError("No AI Gateway token and no ANTHROPIC_API_KEY.")
+    if not key:
+        logger.error("[llm] caller=%s has no direct Anthropic key", caller)
+        raise LLMError("No AI Gateway token and no ANTHROPIC_API_KEY.")
+    headers["x-api-key"] = key
+    try:
+        response = requests.post(
+            f"{DIRECT_BASE_URL}/v1/messages",
+            headers=headers,
+            json=body,
+            timeout=timeout,
+        )
+        response.raise_for_status()
+        data = response.json()
+    except Exception as exc:  # noqa: BLE001
+        logger.error("[llm] caller=%s direct call failed: %s", caller, type(exc).__name__)
+        raise
+    logger.info("[llm] route=direct caller=%s", caller)
+    return data if isinstance(data, dict) else {}
 
 
 def llm_ping() -> dict[str, Any]:

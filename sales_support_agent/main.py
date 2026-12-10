@@ -38,6 +38,7 @@ from sales_support_agent.api.sales_morning_prep_job import router as sales_morni
 from sales_support_agent.api.sales_jobs_router import router as sales_jobs_router
 from sales_support_agent.api.sales_router import router as sales_router
 from sales_support_agent.api.call_script_router import router as call_script_router
+from sales_support_agent.vercel_runtime import is_vercel_runtime
 from sales_support_agent.api.sales_call_live_router import router as sales_call_live_router
 from sales_support_agent.api.brand_analysis_router import (
     public_router as brand_analysis_public_router,
@@ -125,7 +126,7 @@ def create_app() -> FastAPI:
         or "local"
     )
     deployment_provider = (
-        "vercel" if os.getenv("VERCEL", "").strip()
+        "vercel" if is_vercel_runtime()
         else "render" if os.getenv("RENDER", "").strip() or os.getenv("RENDER_GIT_COMMIT", "").strip()
         else "local"
     )

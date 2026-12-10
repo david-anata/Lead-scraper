@@ -343,11 +343,20 @@ def live_state(tracker_id: str, request: Request) -> JSONResponse:
         tracker = _tracker_or_404(session, user, tracker_id)
         live = live_svc.latest_session_for(session, tracker.id)
         if live is None:
-            return JSONResponse({"session": None, "lines": [], "lastLineId": 0, "coach": None, "coachRunning": False})
-        if live_svc.coach_due(session, live):
+            return JSONResponse({
+                "session": None,
+                "lines": [],
+                "lastLineId": 0,
+                "coach": None,
+                "coachRunning": False,
+                "coachError": None,
+                "coachRetryable": True,
+            })
+        if not coach.retries_blocked(live.id) and live_svc.coach_due(session, live):
             coach.run_pass(session, live, tracker)
         lines = live_svc.lines_after(session, live.id, after)
         event = live_svc.latest_coach_event(session, live.id)
+        error = coach.current_error(live.id)
         lease = live_svc.aware(live.coach_lease_until)
         payload = {
             "session": live_svc.session_json(live),
@@ -358,9 +367,26 @@ def live_state(tracker_id: str, request: Request) -> JSONResponse:
                 if event is not None and event.rev > rev
                 else None
             ),
-            "coachRunning": bool(lease and lease > live_svc.now_utc()),
+            "coachRunning": bool(lease and lease > live_svc.now_utc() and not error),
+            "coachError": error["message"] if error else None,
+            "coachRetryable": bool(error["retryable"]) if error else True,
         }
     return JSONResponse(payload, headers={"Cache-Control": "no-store"})
+
+
+@router.post("/{tracker_id}/live/coach-retry", dependencies=[Depends(require_json_token)])
+def live_coach_retry(tracker_id: str, request: Request) -> JSONResponse:
+    """Clear a stopped coach so the next poll runs one pass."""
+
+    user = get_current_user(request)
+    with session_scope(_factory(request)) as session:
+        tracker = _tracker_or_404(session, user, tracker_id)
+        live = live_svc.open_session_for(session, tracker.id)
+        if live is None:
+            raise HTTPException(status_code=409, detail="No live call is running.")
+        coach.clear_coach_error(live.id, session)
+        live_svc.release_coach_hold(session, live)
+    return JSONResponse({"ok": True})
 
 
 @router.post("/{tracker_id}/live/consent", dependencies=[Depends(require_json_token)])
@@ -411,15 +437,20 @@ async def live_after_call(tracker_id: str, request: Request) -> JSONResponse:
         live = live_svc.latest_session_for(session, tracker.id)
         if live is None:
             raise HTTPException(status_code=409, detail="No live call on this lead yet.")
+        analysis = body.get("analysis")
+        analysis_failed = bool(body.get("analysisFailed"))
+        if analysis_failed and not isinstance(analysis, dict):
+            analysis = {}
         try:
             steps = after_call.run_after_call(
                 session,
                 live,
                 tracker,
-                body.get("analysis"),
+                analysis,
                 str(body.get("offer") or "none"),
                 clickup_client=_clickup_client(settings),
                 gmail_client=_gmail_client(settings),
+                analysis_failed=analysis_failed,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))

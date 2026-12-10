@@ -312,6 +312,191 @@ class LiveRouteTests(unittest.TestCase):
         self.assertEqual(values[after_call.FIELD_MEETING_SET], True)
         gmail.create_draft.assert_not_called()
 
+    def test_coach_backoff_and_coach_error(self) -> None:
+        tid = self._tracker()
+        live = self._go_live(tid)
+        self._post_lines(live["sessionId"], live["token"], [
+            {"speaker": "prospect", "text": "Our ACoS is killing us.", "startMs": 0, "endMs": 2000},
+        ])
+        base = datetime(2026, 12, 10, 18, 0, tzinfo=timezone.utc)
+        clock = {"t": base}
+
+        def now():
+            return clock["t"]
+
+        def boom(*_args, **_kwargs):
+            raise RuntimeError("gateway timeout")
+
+        with patch.object(live_svc, "now_utc", now), patch.object(coach, "_call_claude", boom):
+            first = self.client.get(f"/admin/sales/call/{tid}/live/state").json()
+        self.assertIsNone(first["coach"])
+        self.assertIn("try again shortly", first["coachError"])
+        self.assertTrue(first["coachRetryable"])
+        with session_scope(app.state.session_factory) as session:
+            row = session.get(SalesCallLiveSession, live["sessionId"])
+            held = live_svc.aware(row.coach_lease_until)
+            self.assertAlmostEqual((held - base).total_seconds(), 10, delta=1)
+
+        clock["t"] = base + timedelta(seconds=11)
+        with patch.object(live_svc, "now_utc", now), patch.object(coach, "_call_claude", boom):
+            self.client.get(f"/admin/sales/call/{tid}/live/state")
+        with session_scope(app.state.session_factory) as session:
+            row = session.get(SalesCallLiveSession, live["sessionId"])
+            held = live_svc.aware(row.coach_lease_until)
+            self.assertAlmostEqual((held - clock["t"]).total_seconds(), 20, delta=1)
+
+        clock["t"] = clock["t"] + timedelta(seconds=21)
+        with patch.object(live_svc, "now_utc", now), patch.object(coach, "_call_claude", boom):
+            self.client.get(f"/admin/sales/call/{tid}/live/state")
+        with session_scope(app.state.session_factory) as session:
+            row = session.get(SalesCallLiveSession, live["sessionId"])
+            held = live_svc.aware(row.coach_lease_until)
+            self.assertAlmostEqual((held - clock["t"]).total_seconds(), 40, delta=1)
+        self.assertEqual(live_svc.backoff_seconds(5), 120)
+        self.assertEqual(live_svc.backoff_seconds(8), 120)
+
+    def test_non_retryable_coach_error_stops_until_retry(self) -> None:
+        tid = self._tracker()
+        live = self._go_live(tid)
+        self._post_lines(live["sessionId"], live["token"], [
+            {"speaker": "prospect", "text": "Our ACoS is killing us.", "startMs": 0, "endMs": 2000},
+        ])
+
+        class LowCredit(Exception):
+            status_code = 400
+
+            def __str__(self) -> str:
+                return "Your credit balance is too low to access the Anthropic API."
+
+        calls = {"n": 0}
+
+        def call(*_args, **_kwargs):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise LowCredit()
+            return json.dumps(GOOD_PATCH)
+
+        with patch.object(coach, "_call_claude", call):
+            state = self.client.get(f"/admin/sales/call/{tid}/live/state").json()
+            self.assertIn("out of credits", state["coachError"])
+            self.assertFalse(state["coachRetryable"])
+            self.assertFalse(state["coachRunning"])
+            again = self.client.get(f"/admin/sales/call/{tid}/live/state").json()
+            self.assertEqual(calls["n"], 1)
+            self.assertEqual(again["coachError"], state["coachError"])
+            retried = self.client.post(f"/admin/sales/call/{tid}/live/coach-retry")
+            self.assertEqual(retried.status_code, 200, retried.text)
+            recovered = self.client.get(f"/admin/sales/call/{tid}/live/state").json()
+        self.assertEqual(calls["n"], 2)
+        self.assertIsNone(recovered["coachError"])
+        self.assertEqual(recovered["coach"]["rev"], 1)
+        with session_scope(app.state.session_factory) as session:
+            row = session.get(SalesCallLiveSession, live["sessionId"])
+            held = live_svc.aware(row.coach_lease_until)
+            # The failed pass held the lease for about a year; success released it.
+            self.assertIsNone(held)
+
+    def test_after_call_logs_clickup_when_analysis_failed(self) -> None:
+        tid = self._tracker()
+        live = self._go_live(tid)
+        self._post_lines(live["sessionId"], live["token"], [
+            {"speaker": "prospect", "text": "Our ACoS is way too high.", "startMs": 0, "endMs": 2000},
+        ])
+        clickup = MagicMock()
+        clickup.get_tasks.return_value = []
+        clickup.create_task.return_value = {
+            "id": "task1",
+            "url": "https://app.clickup.com/t/task1",
+            "custom_fields": [],
+        }
+        gmail = MagicMock()
+        with patch("sales_support_agent.api.call_script_router._clickup_client", return_value=clickup), \
+             patch("sales_support_agent.api.call_script_router._gmail_client", return_value=gmail):
+            body = self.client.post(
+                f"/admin/sales/call/{tid}/after-call",
+                json={"analysisFailed": True, "analysis": {}, "offer": "none"},
+            ).json()
+        steps = body["steps"]
+        self.assertTrue(steps["clickup"]["ok"])
+        self.assertEqual(steps["clickup"]["status"], "")
+        self.assertFalse(steps["recap"]["ok"])
+        self.assertIn("transcript review", steps["recap"]["error"])
+        self.assertFalse(steps["day10"]["ok"])
+        clickup.create_task.assert_called_once()
+        clickup.update_task.assert_not_called()
+        gmail.create_draft.assert_not_called()
+        comment = clickup.create_task_comment.call_args.args[1]
+        self.assertIn("did not finish", comment)
+        self.assertTrue(steps["clickup"]["meetingOnly"])
+
+    def test_recovered_analysis_updates_clickup_without_a_second_task(self) -> None:
+        tid = self._tracker()
+        live = self._go_live(tid)
+        self._post_lines(live["sessionId"], live["token"], [
+            {"speaker": "prospect", "text": "Our ACoS is way too high.", "startMs": 0, "endMs": 2000},
+        ])
+        created = {"id": "task1", "url": "https://app.clickup.com/t/task1", "name": "Acme Socks", "custom_fields": []}
+        clickup = MagicMock()
+        clickup.get_tasks.side_effect = [[], [created]]
+        clickup.create_task.return_value = created
+        gmail = MagicMock()
+        analysis = {
+            "outcome": "lost",
+            "pitch": "none",
+            "prospect": "Acme Socks",
+            "notes": {"summary": "They are staying with their agency."},
+            "email": {"subject": "Thanks", "body": "Thanks for the time."},
+        }
+        with patch("sales_support_agent.api.call_script_router._clickup_client", return_value=clickup), \
+             patch("sales_support_agent.api.call_script_router._gmail_client", return_value=gmail):
+            failed = self.client.post(
+                f"/admin/sales/call/{tid}/after-call",
+                json={"analysisFailed": True, "analysis": {}, "offer": "none"},
+            ).json()
+            recovered = self.client.post(
+                f"/admin/sales/call/{tid}/after-call",
+                json={"analysis": analysis, "offer": "none"},
+            ).json()
+        self.assertTrue(failed["steps"]["clickup"]["meetingOnly"])
+        self.assertEqual(recovered["steps"]["clickup"]["status"], "lost")
+        self.assertFalse(recovered["steps"]["clickup"].get("meetingOnly"))
+        self.assertEqual(clickup.create_task.call_count, 1)
+        clickup.update_task.assert_called_once()
+        self.assertEqual(clickup.update_task.call_args.args[1]["status"], "lost")
+        comments = [call.args[1] for call in clickup.create_task_comment.call_args_list]
+        self.assertIn("did not finish", comments[0])
+        self.assertIn("staying with their agency", comments[1])
+
+    def test_successful_coach_pass_clears_the_stored_error(self) -> None:
+        tid = self._tracker()
+        live = self._go_live(tid)
+        self._post_lines(live["sessionId"], live["token"], [
+            {"speaker": "prospect", "text": "Our ACoS is killing us.", "startMs": 0, "endMs": 2000},
+        ])
+        base = datetime(2026, 12, 10, 19, 0, tzinfo=timezone.utc)
+        clock = {"t": base}
+
+        def now():
+            return clock["t"]
+
+        calls = {"n": 0}
+
+        def call(*_args, **_kwargs):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise RuntimeError("gateway timeout")
+            return json.dumps(GOOD_PATCH)
+
+        with patch.object(live_svc, "now_utc", now), patch.object(coach, "_call_claude", call):
+            failed = self.client.get(f"/admin/sales/call/{tid}/live/state").json()
+            self.assertIn("try again shortly", failed["coachError"])
+            clock["t"] = base + timedelta(seconds=11)
+            recovered = self.client.get(f"/admin/sales/call/{tid}/live/state").json()
+        self.assertEqual(calls["n"], 2)
+        self.assertIsNone(recovered["coachError"])
+        self.assertEqual(recovered["coach"]["rev"], 1)
+        self.assertIsNone(coach.current_error(live["sessionId"]))
+
 
 class AfterCallUnitTests(unittest.TestCase):
     def test_status_mapping(self) -> None:
