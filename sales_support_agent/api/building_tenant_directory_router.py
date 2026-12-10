@@ -17,6 +17,7 @@ from sales_support_agent.services.building_security import (
     csrf_token,
     require_building_form_security,
 )
+from sales_support_agent.services.esign.service import packets_for_record
 from sales_support_agent.services.building_tenant_directory import (
     MAX_CSV_BYTES,
     apply_import,
@@ -103,7 +104,11 @@ def _page(
             if edit_id and editing is None:
                 error = error or "That directory contact was not found."
             emails = [row.email for row in notice_recipients(session)]
-            contact_rows = [snapshot(row) for row in rows]
+            contact_rows = []
+            for row in rows:
+                item = snapshot(row)
+                item["esign_agreements"] = packets_for_record(session, "tenant", row.id)
+                contact_rows.append(item)
         else:
             contact_rows, matched, metrics, editing, emails = [], 0, {
                 "active": 0, "notices": 0, "inactive": 0, "companies": 0,

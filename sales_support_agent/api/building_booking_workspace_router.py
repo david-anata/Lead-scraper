@@ -35,6 +35,7 @@ from sales_support_agent.services.auth_deps import require_tool
 from sales_support_agent.services.building_booking_workspace import (
     render_booking_workspace,
 )
+from sales_support_agent.services.esign.service import packets_for_record
 from sales_support_agent.services.building_security import csrf_token
 from sales_support_agent.services.building_security import require_building_form_security
 from sales_support_agent.services.building_transactional_messages import (
@@ -394,6 +395,7 @@ def booking_workspace(
                 if calendar
                 else None
             ),
+            "esign_packets": packets_for_record(session, "reservation", reservation.id),
             "checklist": {
                 "status": checklist_status,
                 "summary": (
