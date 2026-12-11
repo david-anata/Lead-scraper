@@ -179,6 +179,81 @@ def test_auto_index_learns_a_lead_and_does_not_replace_a_manual_name() -> None:
     assert build_directory_record(_session(caller_name="Reina", company="Truework", category="other"))["category"] == "spam"
 
 
+def test_auto_index_cannot_grant_ring_through() -> None:
+    """A caller cannot whitelist themselves onto David's cell.
+
+    +16075331417 ("Sarah") was saved with source auto and category
+    landlord_legal, so every callback rang through.
+    """
+
+    sarah = _session(
+        caller_number="+16075331417",
+        caller_name="Sarah",
+        learned_relationship="landlord_legal",
+        category="other",
+        reason="Asked for David about a legal matter",
+    )
+    learned = build_directory_record(sarah)
+    assert learned is not None
+    assert learned["phone"] == "+16075331417"
+    assert learned["category"] == "lead"
+    fresh = merge_learned(None, learned)
+    assert fresh["source"] == "auto"
+    assert fresh["category"] == "lead"
+
+    for privileged in ("landlord_legal", "vip", "client"):
+        claimed = _session(
+            caller_number="+16075331417",
+            caller_name="Sarah",
+            learned_relationship=privileged,
+            category="other",
+        )
+        record = build_directory_record(claimed)
+        assert record is not None
+        assert record["category"] == "lead"
+        saved = merge_learned(None, {**record, "category": privileged})
+        assert saved["source"] == "auto"
+        assert saved["category"] == "lead"
+
+    corrected = merge_learned(
+        {
+            "phone": "+16075331417",
+            "name": "Sarah",
+            "company": "",
+            "category": "landlord_legal",
+            "source": "auto",
+        },
+        {**learned, "category": "landlord_legal"},
+    )
+    assert corrected["source"] == "auto"
+    assert corrected["category"] == "lead"
+    assert corrected["name"] == "Sarah"
+
+    manual = merge_learned(
+        {
+            "phone": "+18015550111",
+            "name": "Pat Fondell",
+            "company": "Fondell",
+            "category": "landlord_legal",
+            "source": "manual",
+        },
+        {**learned, "name": "Sarah", "category": "lead"},
+    )
+    assert manual["category"] == "landlord_legal"
+    assert manual["name"] == "Pat Fondell"
+    assert manual["source"] == "manual"
+
+    pitch = build_directory_record(
+        _session(
+            caller_name="Sarah",
+            learned_relationship="client",
+            reason="We have a merchant cash advance for you",
+        )
+    )
+    assert pitch is not None
+    assert pitch["category"] == "spam"
+
+
 class _Twilio:
     def __init__(self) -> None:
         self.updates: list[str] = []
