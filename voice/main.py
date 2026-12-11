@@ -42,6 +42,7 @@ from voice.session import CallSession, SessionStore
 from voice.settings import Settings
 from voice.sms_conversation import SmsThreadStore, handle_inbound_sms
 from voice.sms_reply import classify_sms
+from voice.xai_status import xai_ok
 from voice.twiml import (
     empty_twiml,
     ai_fallback_record_twiml,
@@ -106,10 +107,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         else:
             known_ready = known
             known_probe = app.state.store.postgres.known_probe_status
+        assistant_ok = xai_ok()
         return {
             "status": "ok",
             "service": "anata-voice-receptionist",
-            "calls_ready": live.calls_ready,
+            # calls_ready is false after a recent xAI HTTP 402. The process still
+            # answers and forwards those calls; this flag is for the outage.
+            "calls_ready": live.calls_ready and assistant_ok,
+            "xai_ok": assistant_ok,
             "logging_ready": logging_ready,
             "logging_probe": logging_probe,
             "calendar_ready": live.calendar_ready,
@@ -169,6 +174,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if call_status == "completed":
                 return Response(empty_twiml(), media_type=XML)
             return Response(goodbye_twiml(), media_type=XML)
+        if session.ai_fallback:
+            return await _ai_down_after_dial(request, session, form)
         if session.resume == "message" or session.transfer_state == "messaging":
             # The on-call leg already failed. If this Dial action still owns the
             # caller, hand them back to the assistant instead of hanging up.
@@ -209,8 +216,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return Response(status_code=403)
         session = _fallback_session(request, form)
         status = form.get("DialCallStatus", "").strip().casefold()
-        if session is not None and status in {"completed", "answered"}:
-            session.transfer_accepted = True
+        # Press 1 is the only answer. A cell voicemail sets DialCallStatus to
+        # answered or completed and used to hide the missed call.
+        if session is not None and session.transfer_accepted:
             session.transfer_outcome = "answered"
             session.transfer_state = "done"
             session.holding_for_transfer = False
@@ -223,7 +231,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return Response(goodbye_twiml(), media_type=XML)
         if session is not None:
             session.transfer_accepted = False
-            session.transfer_outcome = status or "no_answer"
+            if status in {"answered", "completed"}:
+                session.transfer_outcome = "voicemail"
+            else:
+                session.transfer_outcome = status or "no_answer"
             session.transfer_state = "voicemail"
             session.holding_for_transfer = False
             session.action = "needs_callback"
@@ -231,6 +242,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             session.asked_for_david = True
             await _text_ai_fallback(request, session)
             await _finish(request, session)
+            if form.get("CallStatus", "").strip().casefold() == "completed":
+                return Response(empty_twiml(), media_type=XML)
         base = _base(request)
         call_sid = _fallback_sid(request, form)
         if not base or not call_sid:
@@ -596,12 +609,51 @@ def _parent_session(request: Request) -> CallSession | None:
 
 
 async def _redirect_parent(request: Request, session: CallSession) -> None:
+    if session.ai_fallback and not session.transfer_accepted:
+        session.holding_for_transfer = False
+        session.callback_needed = True
+        session.action = "needs_callback"
+        if session.transfer_outcome in {"", "answered", "completed", "accepted"}:
+            session.transfer_outcome = "voicemail" if session.voicemail_detected else "no_answer"
+        await _text_ai_fallback(request, session)
+        twiml = ai_fallback_record_twiml(http_base=_base(request), call_sid=session.call_sid)
+        await asyncio.to_thread(request.app.state.twilio.update_call, session.call_sid, twiml)
+        await _finish(request, session)
+        return
     twiml = resume_twiml(
         request.app.state.settings,
         http_base=_base(request),
         call_sid=session.call_sid,
     )
     await asyncio.to_thread(request.app.state.twilio.update_call, session.call_sid, twiml)
+
+
+async def _ai_down_after_dial(request: Request, session: CallSession, form: dict[str, str]) -> Response:
+    """David did not press 1. Voicemail is not an answer, so text him and record."""
+
+    call_status = form.get("CallStatus", "").strip().casefold()
+    status = form.get("DialCallStatus", "").strip().casefold()
+    session.holding_for_transfer = False
+    session.transfer_accepted = False
+    session.callback_needed = True
+    session.action = "needs_callback"
+    session.transfer_state = "voicemail"
+    if session.voicemail_detected or status in {"answered", "completed", ""}:
+        session.transfer_outcome = "voicemail"
+    else:
+        session.transfer_outcome = status or "no_answer"
+    await _drop_agent(request, session)
+    await _text_ai_fallback(request, session)
+    await _finish(request, session)
+    if call_status == "completed":
+        return Response(empty_twiml(), media_type=XML)
+    base = _base(request)
+    if not base or not session.call_sid:
+        return Response(goodbye_twiml(), media_type=XML)
+    return Response(
+        ai_fallback_record_twiml(http_base=base, call_sid=session.call_sid),
+        media_type=XML,
+    )
 
 
 async def _drop_agent(request: Request, session: CallSession) -> None:

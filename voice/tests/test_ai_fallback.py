@@ -40,8 +40,13 @@ class _Twilio:
     def __init__(self, *, accept_update: bool = True) -> None:
         self.updates: list[str] = []
         self.sms: list[dict[str, str]] = []
+        self.created: list[dict[str, str]] = []
         self.accept_update = accept_update
         self._updates_seen = 0
+
+    def create_call(self, **kwargs: str) -> str:
+        self.created.append({key: str(value) for key, value in kwargs.items()})
+        return "CAAGENT"
 
     def update_call(self, call_sid: str, twiml: str) -> bool:
         self.updates.append(twiml)
@@ -88,11 +93,18 @@ def test_a_failed_realtime_session_forwards_to_the_configured_cell(monkeypatch: 
     twilio = _Twilio()
     bridge = _bridge(twilio)
     asyncio.run(bridge._xai_loop())
-    assert twilio.sms == []
+    if "402" in str(exc):
+        assert len(twilio.sms) == 1
+        assert "402" in twilio.sms[0]["body"]
+    else:
+        assert twilio.sms == []
     assert len(twilio.updates) == 1
     xml = twilio.updates[0]
-    assert "<Number>+14155550199</Number>" in xml
-    assert 'action="https://voice.example.com/voice/ai-fallback?parent=CA123"' in xml
+    assert "Conference" in xml
+    assert 'action="https://voice.example.com/voice/dial-result"' in xml
+    assert "Please hold. I'm going to try David." in xml
+    assert twilio.created[0]["to_number"] == "+14155550199"
+    assert "agent-amd" in twilio.created[0]["amd_status_callback"]
     assert "Sorry about that" not in xml
     assert "<Hangup" not in xml
     assert bridge.session.holding_for_transfer is True
@@ -103,7 +115,8 @@ def test_an_error_event_before_the_greeting_forwards_and_a_later_one_does_not() 
     twilio = _Twilio()
     bridge = _bridge(twilio)
     asyncio.run(bridge._on_xai({"type": "error"}))
-    assert "<Number>+14155550199</Number>" in twilio.updates[0]
+    assert "Conference" in twilio.updates[0]
+    assert twilio.created[0]["to_number"] == "+14155550199"
     bridge._greeted = True
     before = len(twilio.updates)
     asyncio.run(bridge._on_xai({"type": "error"}))
@@ -190,9 +203,34 @@ def test_unanswered_forward_records_and_texts_once_and_an_answer_does_not() -> N
     )
     assert ok.status_code == 200
     assert "<Record" not in ok.text
-    assert len(sent) == before
-    assert answered.action == "transferred"
-    assert answered.fallback_sms_queued is True
+    assert len(sent) == before + 1
+    assert "Call back." in sent[-1]["Body"]
+    assert answered.action == "needs_callback"
+    assert answered.transfer_outcome == "voicemail"
+    assert answered.transfer_accepted is False
+
+    pressed = CallSession(
+        call_sid="CA777",
+        caller_number="+14155550111",
+        dialed_number="+13853363562",
+        line=LineContext(id="front_desk", label="Anata Building"),
+        ai_fallback=True,
+        holding_for_transfer=True,
+        transfer_state="dialing",
+        transfer_accepted=True,
+    )
+    app.state.sessions.put(pressed)
+    before_press = len(sent)
+    held = _post(
+        TestClient(app),
+        "/voice/ai-fallback",
+        {"CallSid": "CA777", "DialCallStatus": "completed", "CallStatus": "completed"},
+        "parent=CA777",
+    )
+    assert held.status_code == 200
+    assert len(sent) == before_press
+    assert pressed.action == "transferred"
+    assert pressed.fallback_sms_queued is True
 
 
 def test_early_hangup_summary_uses_the_caller_transcript() -> None:

@@ -174,6 +174,22 @@ def should_text_about_call(category: str) -> bool:
     return category != "spam"
 
 
+def should_send_call_summary(session: CallSession) -> bool:
+    """False when David already took the call, and for spam.
+
+    A "Handled." text after he pressed 1 only repeats a call he just finished.
+    """
+
+    if not should_text_about_call(session.category):
+        return False
+    if session.transfer_accepted and session.action in {"transferred", "transfer"}:
+        return False
+    outcome = (session.transfer_outcome or "").strip().casefold()
+    if session.transfer_accepted and outcome in {"answered", "accepted"}:
+        return False
+    return True
+
+
 # One GSM segment. Inbound forwards stay in one segment.
 SMS_SEGMENT = 160
 # Missed-call texts stay one message, with room for the reason, company, and event.
@@ -389,6 +405,63 @@ def ai_down_callback_text(session: CallSession, detail: str | None = None) -> st
     return call_summary_text(session, detail=detail)
 
 
+_CALLED_ABOUT = re.compile(r"^(?P<head>.*?)\bcalled about\s+(?P<tail>.+)$", re.IGNORECASE)
+_POSSESSIVE = re.compile(r"^(?P<co>.+?)['’]s\b")
+_GLUED_ARTICLE = re.compile(r"\ba(?=[A-Z]{2})")
+
+
+def _lower_sentence(text: str) -> str:
+    """Lowercase a sentence start. Leave RQ, UPS, and other acronyms alone."""
+
+    cleaned = text.strip()
+    if len(cleaned) > 1 and cleaned[0].isupper() and cleaned[1].isupper():
+        return cleaned
+    if cleaned[:1].isupper():
+        return cleaned[0].lower() + cleaned[1:]
+    return cleaned
+
+
+def _company_tail(head: str, tail: str, name: str, company: str) -> str:
+    candidates: list[str] = []
+    if company.strip():
+        candidates.append(company.strip())
+    possessive = _POSSESSIVE.match(head.strip())
+    if possessive:
+        candidates.append(possessive.group("co").strip())
+    tail_fold = tail.casefold()
+    name_fold = name.casefold()
+    for candidate in candidates:
+        folded = candidate.casefold()
+        if not folded or folded in tail_fold or folded == name_fold:
+            continue
+        return f" for {candidate}"
+    return ""
+
+
+def flatten_called_about(reason: str, name: str = "", company: str = "") -> str:
+    """Drop a second 'called about' and a glued 'a' in front of an acronym.
+
+    A summary like "aRQ Construction's Paulette called about a pallet" was
+    wrapped again as "called about aRQ Construction's Paulette called about".
+    """
+
+    text = _GLUED_ARTICLE.sub("", " ".join((reason or "").split())).strip().rstrip(".")
+    text = " ".join(text.split())
+    if name.strip():
+        text = re.sub(rf"^{re.escape(name.strip())}(?:['’]s)?\s+", "", text, count=1, flags=re.IGNORECASE)
+    match = _CALLED_ABOUT.match(text)
+    if not match:
+        return text
+    tail = match.group("tail").strip().rstrip(".")
+    head = match.group("head").strip()
+    if not tail:
+        return text
+    if not head:
+        return tail
+    extra = _company_tail(head, tail, name, company)
+    return f"{tail}{extra}".strip()
+
+
 def call_summary_text(session: CallSession, detail: str | None = None) -> str:
     """One short line for David. No labels, source codes, or internal ids.
 
@@ -396,13 +469,14 @@ def call_summary_text(session: CallSession, detail: str | None = None) -> str:
     """
 
     name = session.known_caller_name or session.caller_name
+    company = session.company or session.known_caller_company
     number = session.phone or session.caller_number
     who = _who(name, number, phone_format=alert_phone)
-    reason = alert_reason(session, detail)
+    reason = flatten_called_about(alert_reason(session, detail), name, company)
     line = line_phrase(session)
     if _needs_callback(session):
         return _fit(f"Missed call: {who} on the {line}. ", reason, "Call back.", ALERT_LIMIT)
-    handled = reason[:1].lower() + reason[1:] if reason else reason
+    handled = _lower_sentence(reason)
     return _fit(f"{who} on the {line} called about ", handled, "Handled.", ALERT_LIMIT)
 
 

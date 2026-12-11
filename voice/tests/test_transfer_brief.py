@@ -78,22 +78,33 @@ def test_a_tenant_is_announced_without_asking_who_they_are() -> None:
 
 
 def test_transfer_waits_for_the_three_facts_unless_they_refuse() -> None:
-    waiting = _session()
-    held = _transfer(waiting)
+    routine = _session()
+    declined = _transfer(routine)
+    assert declined["transfer"] == "declined"
+    assert routine.transfer_requested is False
+
+    named = _session(caller_name="Jane Smith")
+    held = _transfer(named, qualified_opportunity=True, event_or_interest_type="party")
     assert held["transfer"] == "hold"
-    assert held["missing"] == ["name", "affiliation"]
-    assert waiting.transfer_requested is False
+    assert held["missing"] == ["affiliation"]
+    assert named.transfer_requested is False
 
     ready = _session(caller_name="Jane Smith", company="Acme Events")
-    approved = _transfer(ready)
+    approved = _transfer(ready, qualified_opportunity=True, event_or_interest_type="party")
     assert approved["transfer"] == "approved"
     assert ready.transfer_requested is True
 
-    refused = _session()
-    anyway = _transfer(refused, caller_refused_details=True, reason="They would not say")
+    refused = _session(caller_name="Jane Smith")
+    anyway = _transfer(
+        refused,
+        caller_refused_details=True,
+        qualified_opportunity=True,
+        event_or_interest_type="party",
+        reason="They would not say who they are with",
+    )
     assert anyway["transfer"] == "approved"
     assert refused.transfer_requested is True
-    assert transfer_announcement(refused).startswith("Call from Someone, personal, about")
+    assert transfer_announcement(refused).startswith("Call from Jane Smith")
 
 
 def test_a_known_caller_is_only_missing_the_reason() -> None:
@@ -166,6 +177,81 @@ def test_auto_index_learns_a_lead_and_does_not_replace_a_manual_name() -> None:
     assert build_directory_record(_session(caller_name="Someone", category="lead")) is None
     assert build_directory_record(_session(caller_name="Reina", company="Truework", category="other")) is not None
     assert build_directory_record(_session(caller_name="Reina", company="Truework", category="other"))["category"] == "spam"
+
+
+def test_auto_index_cannot_grant_ring_through() -> None:
+    """A caller cannot whitelist themselves onto David's cell.
+
+    +16075331417 ("Sarah") was saved with source auto and category
+    landlord_legal, so every callback rang through.
+    """
+
+    sarah = _session(
+        caller_number="+16075331417",
+        caller_name="Sarah",
+        learned_relationship="landlord_legal",
+        category="other",
+        reason="Asked for David about a legal matter",
+    )
+    learned = build_directory_record(sarah)
+    assert learned is not None
+    assert learned["phone"] == "+16075331417"
+    assert learned["category"] == "lead"
+    fresh = merge_learned(None, learned)
+    assert fresh["source"] == "auto"
+    assert fresh["category"] == "lead"
+
+    for privileged in ("landlord_legal", "vip", "client"):
+        claimed = _session(
+            caller_number="+16075331417",
+            caller_name="Sarah",
+            learned_relationship=privileged,
+            category="other",
+        )
+        record = build_directory_record(claimed)
+        assert record is not None
+        assert record["category"] == "lead"
+        saved = merge_learned(None, {**record, "category": privileged})
+        assert saved["source"] == "auto"
+        assert saved["category"] == "lead"
+
+    corrected = merge_learned(
+        {
+            "phone": "+16075331417",
+            "name": "Sarah",
+            "company": "",
+            "category": "landlord_legal",
+            "source": "auto",
+        },
+        {**learned, "category": "landlord_legal"},
+    )
+    assert corrected["source"] == "auto"
+    assert corrected["category"] == "lead"
+    assert corrected["name"] == "Sarah"
+
+    manual = merge_learned(
+        {
+            "phone": "+18015550111",
+            "name": "Pat Fondell",
+            "company": "Fondell",
+            "category": "landlord_legal",
+            "source": "manual",
+        },
+        {**learned, "name": "Sarah", "category": "lead"},
+    )
+    assert manual["category"] == "landlord_legal"
+    assert manual["name"] == "Pat Fondell"
+    assert manual["source"] == "manual"
+
+    pitch = build_directory_record(
+        _session(
+            caller_name="Sarah",
+            learned_relationship="client",
+            reason="We have a merchant cash advance for you",
+        )
+    )
+    assert pitch is not None
+    assert pitch["category"] == "spam"
 
 
 class _Twilio:

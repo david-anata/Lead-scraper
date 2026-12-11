@@ -33,8 +33,9 @@ LATE_SATURDAY = (
 
 HOURS = (
     "The front desk is not staffed. For a tour or a visit, we book a time. "
-    "Weekdays are for quieter business events because coworking runs during business hours. "
-    "Large events and parties are weekends only. "
+    "Weekday daytime parking is limited. A large conference can still be a weekday: "
+    "tour first, and a full day is $2,000 if it works. "
+    "Do not treat large events as weekends only. "
     "Saturday events may run 8:00 a.m. to midnight, and a Saturday Arena event can run past midnight. "
     "That is within hours, not outside hours. "
     f"{SATURDAY_PAST_MIDNIGHT_LINE} "

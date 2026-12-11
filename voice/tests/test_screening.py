@@ -86,7 +86,7 @@ def test_urgent_label_without_a_real_emergency_is_not_enough() -> None:
     assert decision.allow_transfer is False
 
 
-def test_asking_for_david_or_a_contract_is_forwarded_and_a_pitch_is_not() -> None:
+def test_asking_for_david_or_a_contract_is_a_message_and_a_pitch_is_not_forwarded() -> None:
     david = decide(_screen(category="lead", reason="She asked to talk to David", caller_asked_for_person=True))
     contract = decide(_screen(category="other", reason="What does the rental agreement say about overtime"))
     seo = decide(
@@ -98,11 +98,9 @@ def test_asking_for_david_or_a_contract_is_forwarded_and_a_pitch_is_not() -> Non
             caller_name="Pat",
         )
     )
-    assert david.allow_transfer is True
-    assert david.asked_for_david is True
-    assert "Sure, let me see if I can grab him, one moment." in david.speak
-    assert contract.allow_transfer is True
-    assert contract.asked_for_david is False
+    assert david.allow_transfer is False
+    assert david.action == "message"
+    assert contract.allow_transfer is False
     assert seo.allow_transfer is False
     assert seo.category == "spam"
     assert seo.asked_for_david is False
@@ -170,7 +168,7 @@ def test_tenant_with_a_routine_question_takes_a_message() -> None:
 
 
 def test_known_customer_who_wants_a_person_is_forwarded() -> None:
-    decision = decide(
+    delivery = decide(
         _screen(
             category="other",
             reason="Existing customer about a delivery",
@@ -186,7 +184,7 @@ def test_known_customer_who_wants_a_person_is_forwarded() -> None:
             known_numbers=frozenset({"+14155550123"}),
         )
     )
-    assert decision.allow_transfer is True
+    assert delivery.allow_transfer is False
     assert allowlist.allow_transfer is True
 
 

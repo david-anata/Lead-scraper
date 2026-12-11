@@ -72,7 +72,7 @@ TOOLS: list[dict[str, Any]] = [
         "parameters": {
             "type": "object",
             "properties": {
-                "caller_name": {"type": "string"},
+                "caller_name": {"type": "string", "description": "The caller's name. If it is unclear, or it could be two names such as Keller or Teller, ask them to spell it before saving."},
                 "phone": {"type": "string"},
                 "email": {"type": "string"},
                 "company": {"type": "string"},
@@ -112,7 +112,7 @@ TOOLS: list[dict[str, Any]] = [
     {
         "type": "function",
         "name": "request_transfer",
-        "description": "Ask to connect the caller to a person. The server may decline sales pitches, and it waits until name, affiliation, and reason are known unless caller_refused_details is true. Use when they ask for a person, the owner, or David, when they have a contract or price-exception question you cannot answer, for a building emergency, or when a real prospect wants to talk now.",
+        "description": "Ask to connect the caller to David. The server declines routine calls. Use it for a true emergency (lockout, flood, no heat or AC, fire, alarm, security), a VIP or family member, a landlord or legal caller (Fondell, Boulder Ranch, McKay), or a hot lead who needs David right now. Do not use it for a carrier, a package drop-off, a general building or office or warehouse or event or fulfillment question, a funding or loan pitch, or someone who only asked for a person.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -131,7 +131,7 @@ TOOLS: list[dict[str, Any]] = [
                 "is_current_tenant": {"type": "boolean"},
                 "is_known_customer": {"type": "boolean"},
                 "qualified_opportunity": {"type": "boolean"},
-                "caller_name": {"type": "string"},
+                "caller_name": {"type": "string", "description": "The caller's name. If it is unclear, or it could be two names such as Keller or Teller, ask them to spell it before saving."},
                 "company": {"type": "string"},
                 "affiliation": {
                     "type": "string",
@@ -177,7 +177,7 @@ TOOLS: list[dict[str, Any]] = [
                     "type": "boolean",
                     "description": "True when they would not give a name or a callback number.",
                 },
-                "caller_name": {"type": "string"},
+                "caller_name": {"type": "string", "description": "The caller's name. If it is unclear, or it could be two names such as Keller or Teller, ask them to spell it before saving."},
                 "phone": {"type": "string"},
                 "email": {"type": "string"},
                 "company": {"type": "string"},
@@ -246,7 +246,7 @@ def execute_tool(
             session.category = "tenant"
         elif session.category == "other" and line != "other":
             session.category = "lead"
-        return {"saved": True, "fields": session.lead_fields(), **how_heard_nudge(session)}
+        return {"saved": True, "fields": session.lead_fields()}
     if name == "request_transfer":
         return _transfer(args, session=session, settings=settings, known_numbers=known_numbers)
     if name == "finish_call":
@@ -406,6 +406,16 @@ def _finish(args: dict[str, Any], session: CallSession) -> dict[str, Any]:
     gap = _follow_up_gap(args, session)
     if gap:
         return {"saved": True, "category": session.category, "instruction": gap}
+    nudge = how_heard_nudge(session, wrapping_up=True)
+    if nudge.get("ask_how_heard"):
+        session.heard_about_prompted = True
+        return {
+            "saved": True,
+            "category": session.category,
+            "ask_how_heard": True,
+            "say_next": nudge.get("say_next", ""),
+            "instruction": str(nudge.get("instruction") or ""),
+        }
     return {"saved": True, "category": session.category, "instruction": "Say a short goodbye."}
 
 
@@ -455,6 +465,10 @@ def session_update_event(settings: Settings, instructions: str) -> dict[str, Any
                             "FBA",
                             "TikTok Shop",
                             "Eventective",
+                            "Everly",
+                            "FedEx",
+                            "UPS",
+                            "USPS",
                         ],
                     },
                 },

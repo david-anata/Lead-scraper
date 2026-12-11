@@ -109,8 +109,10 @@ def published_rates() -> dict[str, object]:
         "half_day_means": "An event night or a half day, up to 6 hours. Same price on weekdays and weekends.",
         "full_day_means": "A full day. $2,000 is the full-day price every day, not a weekend price.",
         "weekday_events": (
-            "Weekday events are limited to quieter business events because coworking runs "
-            "during business hours. Quote the same rates. Large parties stay on the weekend."
+            "Weekday daytime parking is limited. A large daytime event, such as a conference, "
+            "can still be a weekday: ask them to tour first, and quote $2,000 for a full day "
+            "if it works. Do not say large events are weekends only. Quieter business events "
+            "use the same rates. Do not offer a weekday evening party."
         ),
         "security_deposit": "None.",
         "upfront_cleaning_fee": "None. If cleanup rules are missed, Anata bills afterward.",
@@ -231,10 +233,13 @@ def building_facts() -> dict[str, object]:
             "or sell memberships. A golf simulator is coming soon; it is not bookable yet."
         ),
         "current_tenants": (
-            "Tenant mail goes to the mail room. Do not tell a caller someone is at the front "
-            "desk to hand it to them. Spare lock batteries are in the mail room and tenants "
-            "swap their own. Anything else is a message for the team. Do not discuss rent, "
-            "balances, or billing disputes."
+            "Tenant mail and packages go to the mail room. Loading is the side door. "
+            "There are no loading docks and no elevators. Amazon delivery drivers go to the warehouse. "
+            "Never give a door code. Do not tell a caller someone is at the front desk, and do not "
+            "transfer a routine carrier or drop-off, including Everly Co. If they are stuck, take "
+            "their name, carrier or company, recipient or tenant, and callback number. "
+            "Spare lock batteries are in the mail room and tenants swap their own. "
+            "Anything else is a message for the team. Do not discuss rent, balances, or billing disputes."
         ),
         "parking": (
             "On-site parking is shared, not exclusive, and not guaranteed. No overnight parking. "
@@ -300,23 +305,23 @@ _SELF_SERVE = (
     "hours and no free teardown after the posted close: Saturday midnight, Sunday "
     "10:00 p.m. If cleanup rules are missed, Anata bills afterward."
 )
-_WEEKEND_LARGE = (
-    "Large events and big parties are weekends only. Saturday guest events may run "
-    "8:00 a.m. to midnight. Sunday guest events may run 8:00 a.m. to 10:00 p.m. "
-    + _SELF_SERVE
-    + " "
-    + SATURDAY_PAST_MIDNIGHT
-    + " Use the published half-day and full-day rates, except for a Saturday that runs "
-    "past midnight. Do not offer a weekday evening. "
-    "A big party still goes to the team to review. Security is never required. "
-    "For a big party or a late night, recommend it: "
-    + RECOMMENDED_SECURITY_LINE
+_WEEKDAY_LARGE = (
+    "A large weekday daytime event, such as a 200-person conference, can be on a weekday. "
+    "Weekday daytime parking is limited. Ask them to tour first. If it works, quote $2,000 "
+    "for a full day. Do not say large events are weekends only. Do not offer a weekday evening party. "
+    "The Arena price is $1,500 for an event night or a half day up to 6 hours, $2,000 for a full day, "
+    "$3,500 for two full days. Do not say $2,000 is a weekend price. "
+    "A late party or a wedding still fits Saturday, 8:00 a.m. to midnight, or Sunday, "
+    "8:00 a.m. to 10:00 p.m. Take the lead either way."
 )
 _BUSINESS_HOURS = (
-    "Weekdays are for quieter business events only, because coworking runs during "
-    "business hours: meetings, workshops, BNI, and corporate events. The Arena price "
-    "is the same as the weekend: $1,500 for an event night or a half day up to 6 hours, "
-    "$2,000 for a full day, $3,500 for two full days. Do not say $2,000 is a weekend price. "
+    "Weekdays suit quieter business events, because coworking runs during "
+    "business hours: meetings, workshops, BNI, and corporate events. A large daytime "
+    "event, such as a conference, can still be a weekday. Parking is limited. Ask them "
+    "to tour first, and quote $2,000 for a full day if it works. Do not say large events "
+    "are weekends only. The Arena price is the same every day: $1,500 for an event night "
+    "or a half day up to 6 hours, $2,000 for a full day, $3,500 for two full days. "
+    "Do not say $2,000 is a weekend price. "
     "The front desk is not staffed. Offer to book a tour time. Do not bring up security."
 )
 
@@ -338,6 +343,8 @@ def hours_guidance(on: date, style: str) -> str:
         )
     if kind == "business":
         return _BUSINESS_HOURS
+    if kind in {"party", "large"} and weekday < 5:
+        return _WEEKDAY_LARGE
     if kind in {"party", "large"}:
         if weekday == 5:
             return (
@@ -362,25 +369,22 @@ def hours_guidance(on: date, style: str) -> str:
                 + " If they hesitate, ask once more, gently. Save security_preference "
                 "as yes, no, or undecided."
             )
-        return (
-            _WEEKEND_LARGE
-            + " This date is a weekday, so offer Saturday or "
-            "Sunday and still take the lead."
-        )
+        return _WEEKDAY_LARGE
     if weekday == 5:
         return (
             "Saturday guest events may run 8:00 a.m. to midnight. "
             + _SELF_SERVE
             + " "
             + SATURDAY_PAST_MIDNIGHT
-            + " Large events and parties belong on the weekend at the published rates, "
-            "except a Saturday that runs past midnight."
+            + " Large daytime conferences can also be on a weekday: parking is limited, "
+            "tour first, $2,000 for a full day if it works. Do not say weekends only."
         )
     if weekday == 6:
         return (
             "Sunday guest events may run 8:00 a.m. to 10:00 p.m. "
             + _SELF_SERVE
-            + " Large events and parties belong on the weekend at the published rates."
+            + " Large daytime conferences can also be on a weekday: parking is limited, "
+            "tour first, $2,000 for a full day if it works. Do not say weekends only."
         )
     return _BUSINESS_HOURS
 

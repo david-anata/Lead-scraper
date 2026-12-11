@@ -31,8 +31,13 @@ from voice.knowledge import (
 from voice.sms_reply import mentions_past_midnight
 from voice.known_callers import apply_known_caller, first_name, looks_like_tenant_urgent
 from voice.lines import LineContext, normalize_phone, resolve_line
-from voice.screening import looks_like_emergency, looks_like_person_request, looks_like_solicitation
-from voice.session import CallSession, normalize_security_preference
+from voice.screening import (
+    looks_like_emergency,
+    looks_like_person_request,
+    looks_like_routine_dropoff,
+    looks_like_solicitation,
+)
+from voice.session import CallSession, merge_notes, normalize_security_preference
 from voice.settings import Settings
 from voice.sms_setup import RECEPTIONIST_NUMBERS
 
@@ -337,6 +342,16 @@ def _turn(session: CallSession, store: Any, text: str, moment: datetime) -> None
         session.callback_needed = False
         session.summary = "Sales pitch"
         return
+    if state.get("mode") == "delivery" or looks_like_routine_dropoff(text) or _content_mode(text) == "delivery":
+        state["mode"] = "delivery"
+        _capture(session, state, text, moment.date())
+        _handle_delivery(session, state, text)
+        return
+    if _content_mode(text) == "marketplace" or state.get("mode") == "marketplace":
+        state["mode"] = "marketplace"
+        _capture(session, state, text, moment.date())
+        _handle_marketplace(session, state, text)
+        return
     if _route_emergency(session, state, text):
         return
     if looks_like_person_request(text):
@@ -350,6 +365,9 @@ def _turn(session: CallSession, store: Any, text: str, moment: datetime) -> None
     if not state.get("mode"):
         state["mode"] = "either"
     _capture(session, state, text, moment.date())
+    if state.get("mode") == "general":
+        _handle_general(session, state, text)
+        return
     if state.get("mode") == "either":
         chosen = _choose_mode(text)
         if chosen:
@@ -363,6 +381,13 @@ def _turn(session: CallSession, store: Any, text: str, moment: datetime) -> None
             return
 
     question = _next_question(session, state)
+    if question == "type":
+        asks = int(state.get("type_asks") or 0)
+        if asks >= 1 or _content_mode(text) not in {"", "event"}:
+            state["mode"] = "general"
+            _handle_general(session, state, text)
+            return
+        state["type_asks"] = asks + 1
     if question is None:
         _complete(session, state)
         return
@@ -378,6 +403,81 @@ def _turn(session: CallSession, store: Any, text: str, moment: datetime) -> None
     session.action = "sms_collecting"
     if session.category in {"", "other"} and state.get("mode") in {"event", "agency", "workspace"}:
         session.category = "lead"
+
+
+def _handle_delivery(session: CallSession, state: dict[str, Any], text: str) -> None:
+    """Mail room, side door, warehouse. No event questions and no text to David."""
+
+    session.category = "other"
+    session.business_line = "other"
+    session.action = "message"
+    session.callback_needed = False
+    session.summary = _clip(text, 240) or "Package drop-off"
+    if not state.get("delivery_answered"):
+        state["delivery_answered"] = True
+        state["pending_reply"] = _with_opt_out(state, _delivery_reply(text))
+        return
+    state["pending_reply"] = _with_opt_out(
+        state,
+        "Got it. I'll log that. Nobody is at the front desk, and I can't give a door code.",
+    )
+
+
+def _delivery_reply(text: str) -> str:
+    folded = text.casefold()
+    if "amazon" in folded:
+        where = "Amazon delivery drivers go to the warehouse."
+    else:
+        where = (
+            "Tenant mail and packages go to the mail room. "
+            "Loading is the side door. There are no loading docks or elevators."
+        )
+    return (
+        f"{where} Nobody is at the front desk, and I can't give a door code. "
+        "If you're stuck, reply with your name, the carrier, who it's for, and a callback number."
+    )
+
+
+def _handle_marketplace(session: CallSession, state: dict[str, Any], text: str) -> None:
+    session.category = "other"
+    session.action = "needs_callback"
+    session.callback_needed = True
+    session.summary = _clip(text, 240) or "Facebook Marketplace"
+    name = _extract_name(text, "name")
+    if name and not session.caller_name:
+        session.caller_name = name
+    if session.caller_name:
+        state["pending_reply"] = _with_opt_out(
+            state,
+            f"Thanks, {first_name(session.caller_name)}. David will text you back at this number.",
+        )
+    else:
+        state["pending_reply"] = _with_opt_out(
+            state,
+            "David will text you back. What's your name? He'll use this number.",
+        )
+    _notify_once(session, state)
+
+
+def _handle_general(session: CallSession, state: dict[str, Any], text: str) -> None:
+    """A building or other question that is not an event booking."""
+
+    aside = _aside(text, state, session)
+    if session.category in {"", "other"}:
+        session.category = "other"
+    session.action = "message"
+    session.callback_needed = True
+    if not session.summary:
+        session.summary = _clip(text, 240)
+    if not session.caller_name and not state.get("asked_name"):
+        state["asked_name"] = True
+        question = "What's your name?"
+        body = f"{aside} {question}".strip() if aside else question
+        state["pending_reply"] = _with_opt_out(state, _join_reply(session, state, body, text))
+        return
+    closing = aside or "Thanks. I'll pass that along. This text doesn't reserve anything."
+    state["pending_reply"] = _with_opt_out(state, closing)
+    _notify_once(session, state)
 
 
 def _route_known(session: CallSession, state: dict[str, Any], text: str) -> bool:
@@ -505,6 +605,8 @@ def _next_question(session: CallSession, state: dict[str, Any]) -> str | None:
         return _next_agency(session, state)
     if mode == "workspace":
         return _next_workspace(session, state)
+    if mode in {"delivery", "marketplace", "general"}:
+        return None
     return _next_event(session, state)
 
 
@@ -681,7 +783,8 @@ def _price_reply(text: str, mode: str, session: CallSession) -> str:
         "Arena rental is the same on weekdays and weekends, plus 7.45% Utah tax: "
         "an event night or half day up to 6 hours is $1,500, and a full day is $2,000. "
         "$2,000 is the full-day price, not a weekend price. "
-        "Weekday events are quieter business events because coworking runs during business hours. "
+        "Weekday daytime parking is limited. A large conference can still be a weekday: "
+        "tour first, and a full day is $2,000 if it works. "
         "Nothing is reserved by text."
     )
 
@@ -707,8 +810,7 @@ def _capture(session: CallSession, state: dict[str, Any], text: str, today: date
         if session.event_or_interest_type in {"", "event"}:
             session.event_or_interest_type = "tour"
         note = f"Tour time: {_clip(text, 80)}"
-        if note not in session.notes:
-            session.notes = f"{session.notes} {note}".strip()
+        session.notes = merge_notes(session.notes, note)
     guests = _extract_guests(text, state.get("expecting") or "")
     if guests:
         session.guest_count = guests
@@ -1003,10 +1105,18 @@ def intake_mode(line: LineContext) -> str:
 
 
 def _mode_for(session: CallSession, text: str) -> str:
-    current = str(session.sms_state.get("mode") or "")
-    if current in {"event", "agency", "workspace"}:
-        return current
     content = _content_mode(text)
+    current = str(session.sms_state.get("mode") or "")
+    if content == "event" and current == "delivery" and not looks_like_routine_dropoff(text):
+        return "event"
+    if content in {"delivery", "marketplace"}:
+        return content
+    if current == "delivery":
+        return "delivery"
+    if current in {"event", "agency", "workspace", "delivery", "marketplace"}:
+        if current == "event" and not session.event_or_interest_type and content not in {"", "event"}:
+            return content
+        return current
     line_mode = intake_mode(session.line)
     if line_mode == "agency":
         return "workspace" if content == "workspace" else "agency" if content != "event" else "event"
@@ -1015,18 +1125,45 @@ def _mode_for(session: CallSession, text: str) -> str:
             return "agency"
         if content == "workspace":
             return "workspace"
-        return "event"
-    return content
+        if content == "event":
+            return "event"
+        return "general"
+    return content or "general"
 
 
 def _content_mode(text: str) -> str:
     folded = text.casefold()
+    if looks_like_routine_dropoff(text) or any(
+        phrase in folded
+        for phrase in ("pick up a package", "package pickup", "picking up", "drop off", "drop-off")
+    ):
+        if "package deal" not in folded and "wedding package" not in folded:
+            return "delivery"
+    if any(phrase in folded for phrase in ("facebook marketplace", "power bank", "generator", "fb marketplace")):
+        return "marketplace"
     if any(word in folded for word in ("office", "warehouse", "cowork", "a desk", "private office", "tour")):
         if not any(word in folded for word in ("wedding", "party", "arena", "guests")):
             return "workspace"
     if any(word in folded for word in ("amazon", "fulfillment", "fba", "shopify", "tiktok", "3pl", "software", "anata intelligence", "ppc")):
         return "agency"
-    if any(word in folded for word in ("event", "arena", "wedding", "party", "guest", "rent", "rental", "venue", "quince", "birthday")):
+    if any(
+        word in folded
+        for word in (
+            "event",
+            "arena",
+            "wedding",
+            "party",
+            "guest",
+            "rent",
+            "rental",
+            "venue",
+            "quince",
+            "birthday",
+            "workshop",
+            "conference",
+            "meeting",
+        )
+    ):
         return "event"
     return ""
 

@@ -358,6 +358,31 @@ def test_saved_thread_reloads_after_the_process_forgets_it() -> None:
     assert saved["session"].event_or_interest_type == "VELORA event"  # type: ignore[attr-defined]
 
 
+def test_a_package_pickup_is_not_asked_what_kind_of_event() -> None:
+    client, app, sent = _app()
+    settings = app.state.settings
+    bodies = (
+        "I'm here to pick up a package",
+        "It's for Everly Co",
+        "Still at the door",
+    )
+    for index, body in enumerate(bodies, start=1):
+        response = _post(
+            client,
+            settings,
+            {"MessageSid": f"SM{index}", "From": "+18015550130", "To": EVENT_LINE, "Body": body},
+        )
+        assert response.status_code == 200
+    replies = _texts_to(sent, "+18015550130")
+    assert len(replies) == 3
+    for reply in replies:
+        assert "what kind of event" not in reply["Body"].casefold()
+        assert "event is it" not in reply["Body"].casefold()
+    assert "mail room" in replies[0]["Body"].casefold()
+    assert "door code" in replies[0]["Body"].casefold()
+    assert _texts_to(sent, settings.notify_sms_number) == []
+
+
 def test_a_time_after_a_tour_offer_stays_on_the_same_thread() -> None:
     client, app, sent = _app()
     settings = app.state.settings
