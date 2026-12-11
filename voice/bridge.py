@@ -30,8 +30,8 @@ from voice.settings import Settings
 from voice.tools import execute_tool, session_update_event
 from voice.transfer_brief import missing_transfer_facts, transfer_announcement, whisper_sentence
 from voice.twiml import (
+    AI_FALLBACK_HOLD,
     RING_TIMEOUT_SECONDS,
-    ai_fallback_dial_twiml,
     ai_fallback_record_twiml,
     apology_twiml,
     caller_hold_twiml,
@@ -152,9 +152,10 @@ class CallBridge:
                     await self._on_xai(event)
         except asyncio.CancelledError:
             raise
-        except Exception:
+        except Exception as exc:
             logger.exception("xAI realtime session failed")
             if not self._stop.is_set() and not self.session.transfer_started and not self.session.ai_fallback:
+                await self._alert_xai_billing(exc)
                 await self._forward_when_ai_down()
         finally:
             self._stop.set()
@@ -191,6 +192,7 @@ class CallBridge:
         elif kind == "error":
             logger.warning("xAI returned an error event type")
             if not self._greeted and not self.session.transfer_started and not self.session.ai_fallback:
+                await self._alert_xai_billing(event)
                 await self._forward_when_ai_down()
                 self._stop.set()
 
@@ -397,8 +399,35 @@ class CallBridge:
         if not accepted:
             logger.warning("Transfer text was not accepted for %s", self.session.call_sid)
 
+    async def _alert_xai_billing(self, error: object) -> None:
+        """One text when xAI returns HTTP 402. Later calls in the same outage stay quiet."""
+
+        from voice.xai_status import BILLING_ALERT, http_status_from_error, note_http_status
+
+        status = http_status_from_error(error) if isinstance(error, BaseException) else 0
+        if status != 402:
+            text = str(error)
+            if "402" in text and "HTTP" in text.upper():
+                status = 402
+        if status != 402 or not note_http_status(402):
+            return
+        if not self.settings.notify_sms_number:
+            return
+        accepted = await asyncio.to_thread(
+            self.twilio.send_sms,
+            from_number=self.session.dialed_number or self.settings.forward_to_number,
+            to_number=self.settings.notify_sms_number,
+            body=BILLING_ALERT,
+        )
+        if not accepted:
+            logger.warning("xAI billing text was not accepted")
+
     async def _forward_when_ai_down(self) -> None:
-        """The realtime session did not start. Ring David, then take a recording if he misses."""
+        """The realtime session did not start. Ring David and require press 1.
+
+        A bare Dial treats his cell voicemail as answered. Press 1 does not.
+        If he misses, the caller leaves a recording and David gets one text.
+        """
 
         if self.session.known_caller_category == "spam":
             # A number tagged spam never rings David, even when the assistant is down.
@@ -423,15 +452,30 @@ class CallBridge:
         http_base = self.settings.http_base()
         forward = self.settings.forward_to_number
         if http_base and forward:
-            twiml = ai_fallback_dial_twiml(
+            twiml = caller_hold_twiml(
                 http_base=http_base,
                 call_sid=self.session.call_sid,
-                forward_to=forward,
+                intro=AI_FALLBACK_HOLD,
             )
             ok = await asyncio.to_thread(self.twilio.update_call, self.session.call_sid, twiml)
-            if ok:
+            if not ok:
+                logger.warning("AI-down forward was not accepted for %s", self.session.call_sid)
+                await self._record_after_failed_forward()
                 return
-            logger.warning("AI-down forward was not accepted for %s", self.session.call_sid)
+            parent_query = quote(self.session.call_sid, safe="")
+            agent_sid = await asyncio.to_thread(
+                self.twilio.create_call,
+                to_number=forward,
+                from_number=self.session.dialed_number,
+                url=f"{http_base}/voice/whisper?parent={parent_query}",
+                status_callback=f"{http_base}/voice/agent-status?parent={parent_query}",
+                amd_status_callback=f"{http_base}/voice/agent-amd?parent={parent_query}",
+                timeout=RING_TIMEOUT_SECONDS,
+            )
+            if agent_sid:
+                self.session.agent_call_sid = agent_sid
+                return
+            logger.info("AI-down dial failed call=%s", self.session.call_sid)
         await self._record_after_failed_forward()
 
     async def _record_after_failed_forward(self) -> None:
@@ -549,4 +593,6 @@ def missed_transfer_line(session: CallSession) -> str:
 
 
 def whisper_line(session: CallSession) -> str:
+    if session.ai_fallback:
+        return "The assistant is down. This caller is waiting. Press 1 to accept."
     return whisper_sentence(session)

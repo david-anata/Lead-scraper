@@ -31,10 +31,14 @@ websocket for the whole conversation.
    whether a transfer is allowed.
 6. Before a transfer, the line confirms the caller's name, who they are with, and why. A known caller is only asked for the reason. David hears that as one sentence and must press 1, and the same sentence is texted to him while the phone rings. If he declines or does not answer, the caller leaves a message.
 7. If the realtime session cannot start (HTTP 402, a timeout, or any other
-   connection error), the caller is forwarded to `FORWARD_TO_NUMBER` instead of
-   hearing an apology and a hangup. If that forward fails or goes unanswered,
+   connection error), the caller is put on hold and David's phone is dialed.
+   He has to press 1. Cell voicemail cannot count as an answer. If he misses,
    the caller can leave a recording and David gets one text: who called, their
-   number, and to call back.
+   number, and to call back. An HTTP 402 also texts him once, immediately,
+   that xAI billing is depleted. Repeat 402s in the same half hour do not
+   text him again. `/health` then reports `xai_ok: false` and
+   `calls_ready: false` until the outage window passes. The process still
+   answers the phone and uses this fallback.
 8. When the call ends, a non-spam call is texted to `NOTIFY_SMS_NUMBER` as one
    short line. A missed call looks like "Missed call: Lindsey (801) 787-2925
    on the building line. Thinks she left her black purse here around 2 PM,
@@ -53,7 +57,9 @@ websocket for the whole conversation.
 2. With `SMS_AUTOREPLY` on, the service replies from that same number and keeps
    the thread for 18 hours. An event line asks for the date, time window,
    guest count, event type, name, email, and, for a party or a late night,
-   whether they want optional security.    An anatainc.com line asks for the
+   whether they want optional security. A package pickup, Everly Co drop-off,
+   tenant question, Marketplace buyer, or other non-event text is answered
+   directly and is not asked what kind of event it is. An anatainc.com line asks for the
    service, brand, where they sell, a revenue range, timing, name, and email.
    A time after a tour offer, such as "1pm works great", stays on that thread
    and is saved as the tour time.
@@ -316,7 +322,9 @@ Set that number's Voice URL and SMS URL as in the table above. Put the real
 in the environment. Leave `SMS_AUTOREPLY` false and `RECORDING_ENABLED` false
 until you mean to change them.
 
-`/health` should show `calls_ready: true` before you dial.
+`/health` should show `calls_ready: true` and `xai_ok: true` before you dial.
+After an xAI HTTP 402, `calls_ready` and `xai_ok` stay false for 30 minutes
+past the last 402. That does not stop the fallback from forwarding the call.
 
 ## Render
 
@@ -343,19 +351,32 @@ These decisions are code, not a prompt:
 - A known customer who wants a person now can be forwarded. "Known" means the
   caller number is in `KNOWN_CALLER_NUMBERS`, or the model marks them as a
   known customer. There is no tenant directory yet.
-- A caller who asks for a person, the owner, or David is transferred, as is
-  a contract question, a pricing exception, or anything the line cannot answer.
+- Carriers, package drop-offs (including Everly Co), and routine building,
+  office, coworking, warehouse, event, and fulfillment questions are answered
+  on the call. Tenant mail goes to the mail room, loading is the side door
+  (no docks or elevators), and Amazon drivers go to the warehouse. Door codes
+  are never given. A stuck driver is logged, not transferred.
+- Asking for a person is not enough to ring David. Transfer is for a true
+  emergency, a VIP or family member, a landlord or legal caller (Fondell,
+  Boulder Ranch, McKay), or a hot lead who needs him right now.
+- Funding, loan, MCA, and capital-offer calls are spam. David is not texted.
+- A large weekday daytime conference is not weekends-only. Parking is limited,
+  they should tour first, and a full day is $2,000 if it works.
 - A sales transfer can also happen when a prospect has a name, one concrete
   interest (date, guest count, event type, or company), and wants to talk now.
 - If `FORWARD_TO_NUMBER` is empty, every transfer becomes a message.
 
 ## How they heard about us
 
-On a new caller, once the receptionist knows why they called, it asks once:
-"By the way, how'd you hear about us?" A shrug or a skipped answer moves the
-call on. Known tenants, landlord or legal callers, VIP or family, and existing
-clients are not asked. A lockout, flood, no heat, no air, fire, alarm, or
-other safety problem is handled first and is not paused for the question.
+The dialed tracking number already records the source. The receptionist asks
+"By the way, how'd you hear about us?" only at the very end of a solved
+new-lead call, after it has a name and has answered the caller. It does not
+ask mid-call, before a name, when someone asks for a person, during a
+transfer, or for a delivery, tenant, or vendor. A shrug, a fragment such as
+"I'm Haley.", or an answer that is not a real source is not saved. Known
+tenants, landlord or legal callers, VIP or family, and existing clients are
+not asked. A lockout, flood, no heat, no air, fire, alarm, or other safety
+problem is handled first and is not paused for the question.
 
 After the call, the transcript answer is stored on `public.call_log`:
 
@@ -410,6 +431,9 @@ order by calls desc;
   A Saturday Arena event may run past midnight. That is within hours. It is
   priced by the hours they need, and the team confirms the quote. The
   day-and-a-half rate is for multi-day uses such as markets.
+  A large weekday daytime conference can still book a weekday. Parking is
+  limited, the caller is asked to tour first, and a full day is $2,000 if it
+  works.
   Security staffing is never required. For a big party or a late night the
   assistant recommends it, because it helps the event get approved, and may
   ask once more if the caller hesitates. The answer is stored as

@@ -22,6 +22,8 @@ _SYSTEM = (
     "what they want done, when the caller gave any of those. "
     "Write one or two short sentences, no labels, no phone numbers, no "
     "internal codes, and no quotation marks. "
+    "Do not start with the caller's name. Do not write 'called about'. "
+    "Start with the thing they need, such as 'A pallet drop-off for RQ Construction'. "
     "If they never said why they called, reply with exactly: "
     f"{_UNCLEAR}"
 )

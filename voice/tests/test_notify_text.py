@@ -1,7 +1,14 @@
 """Texts to David are one plain sentence and one SMS segment."""
 
 from voice.lines import LineContext
-from voice.notify import ALERT_LIMIT, SMS_SEGMENT, call_summary_text, format_phone, sms_forward_text
+from voice.notify import (
+    ALERT_LIMIT,
+    SMS_SEGMENT,
+    call_summary_text,
+    format_phone,
+    should_send_call_summary,
+    sms_forward_text,
+)
 from voice.session import CallSession
 
 
@@ -67,6 +74,15 @@ def test_a_handled_call_does_not_ask_for_a_callback() -> None:
     text = call_summary_text(session)
     assert text == "Alex (801) 319-3675 on the main line called about a Saturday party. Handled."
     assert "Call back" not in text
+    assert should_send_call_summary(session) is False
+    receptionist = _call(
+        caller_name="Alex",
+        summary="A Saturday party",
+        callback_needed=False,
+        action="message",
+        transfer_accepted=False,
+    )
+    assert should_send_call_summary(receptionist) is True
 
 
 def test_a_long_reason_stays_inside_one_segment() -> None:

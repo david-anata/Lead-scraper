@@ -7,6 +7,7 @@ Supabase row written when the call ends.
 
 from __future__ import annotations
 
+import re
 import threading
 import time
 from dataclasses import dataclass, field
@@ -56,6 +57,7 @@ class CallSession:
     security_preference: str = ""
     heard_about_raw: str = ""
     heard_about_source: str = ""
+    heard_about_prompted: bool = False
     turns: list[str] = field(default_factory=list)
     caller_partials: dict[str, str] = field(default_factory=dict)
     finalized: bool = False
@@ -103,11 +105,14 @@ class CallSession:
                 setattr(self, target, value.strip()[:500])
         extra = args.get("notes")
         if isinstance(extra, str) and extra.strip():
-            piece = extra.strip()[:1000]
-            self.notes = f"{self.notes} {piece}".strip()[:2000]
+            self.notes = merge_notes(self.notes, extra.strip()[:1000])
         for key in ("heard_about", "heard_about_raw"):
             heard = args.get(key)
             if isinstance(heard, str) and heard.strip():
+                from voice.attribution import is_junk_heard_answer
+
+                if is_junk_heard_answer(heard):
+                    continue
                 self.heard_about_raw = heard.strip()[:500]
         guests = args.get("guest_count")
         if isinstance(guests, (int, float)) and not isinstance(guests, bool):
@@ -115,8 +120,21 @@ class CallSession:
 
     def add_turn(self, speaker: str, text: str) -> None:
         cleaned = " ".join(text.split())
-        if cleaned:
-            self.turns.append(f"{speaker}: {cleaned}")
+        if not cleaned:
+            return
+        # A partial transcript often arrives again as a longer line. Keep the
+        # longer one instead of stacking "I want" / "I want the" / "I want the Arena".
+        for index in range(len(self.turns) - 1, -1, -1):
+            prev_speaker, _, prev_text = self.turns[index].partition(": ")
+            if prev_speaker != speaker:
+                continue
+            if cleaned == prev_text or prev_text.startswith(cleaned):
+                return
+            if cleaned.startswith(prev_text):
+                self.turns[index] = f"{speaker}: {cleaned}"
+                return
+            break
+        self.turns.append(f"{speaker}: {cleaned}")
 
     def transcript(self) -> str:
         """Full call transcript. Nothing is cut off to fit a preview."""
@@ -124,8 +142,11 @@ class CallSession:
         lines = list(self.turns)
         for text in self.caller_partials.values():
             cleaned = " ".join(text.split())
-            if cleaned and f"Caller: {cleaned}" not in lines:
-                lines.append(f"Caller: {cleaned}")
+            if not cleaned:
+                continue
+            if any(_same_or_prefix(line, "Caller", cleaned) for line in lines):
+                continue
+            lines.append(f"Caller: {cleaned}")
         return "\n".join(lines)
 
     def lead_fields(self) -> dict[str, str]:
@@ -161,6 +182,56 @@ class CallSession:
     def duration_seconds(self, now: float | None = None) -> int:
         end = time.time() if now is None else now
         return max(0, int(end - self.started_at))
+
+
+def _same_or_prefix(line: str, speaker: str, text: str) -> bool:
+    prev_speaker, _, prev_text = line.partition(": ")
+    if prev_speaker != speaker:
+        return False
+    return text == prev_text or prev_text.startswith(text) or text.startswith(prev_text)
+
+
+def _note_sentences(text: str) -> list[str]:
+    parts = re.split(r"(?<=[.!?])\s+|\n+", text or "")
+    found: list[str] = []
+    for part in parts:
+        cleaned = " ".join(part.split()).strip()
+        if cleaned:
+            found.append(cleaned)
+    return found
+
+
+def merge_notes(existing: str, piece: str, limit: int = 2000) -> str:
+    """Append notes without repeating a sentence already saved."""
+
+    old = " ".join((existing or "").split()).strip()
+    new = " ".join((piece or "").split()).strip()
+    if not new:
+        return old[:limit]
+    if not old:
+        return new[:limit]
+    if new.casefold() in old.casefold():
+        return old[:limit]
+    if old.casefold() in new.casefold():
+        return new[:limit]
+    kept = _note_sentences(old)
+    seen = {item.casefold().rstrip(".") for item in kept}
+    added: list[str] = []
+    for sentence in _note_sentences(new):
+        key = sentence.casefold().rstrip(".")
+        if key in seen:
+            continue
+        if any(key in item or item in key for item in seen):
+            continue
+        seen.add(key)
+        added.append(sentence)
+    if not added:
+        return old[:limit]
+    merged = old
+    if merged[-1] not in ".!?":
+        merged += "."
+    merged = f"{merged} {' '.join(added)}".strip()
+    return merged[:limit]
 
 
 def normalize_security_preference(value: object) -> str:

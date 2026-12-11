@@ -48,23 +48,40 @@ def test_indexed_callers_are_told_not_to_be_asked() -> None:
         assert should_ask_how_heard(session) is False
 
 
-def test_a_new_caller_is_asked_right_after_the_reason_and_not_before() -> None:
+def test_a_new_caller_is_asked_at_the_end_and_not_before_a_name() -> None:
     waiting = _session()
     assert should_ask_how_heard(waiting) is False
-    session = _session(reason="A Saturday birthday in the Arena")
-    nudge = how_heard_nudge(session)
+    session = _session(reason="A Saturday birthday in the Arena", category="lead")
+    assert should_ask_how_heard(session, wrapping_up=True) is False
+    session.caller_name = "Jamie"
+    assert should_ask_how_heard(session) is False
+    nudge = how_heard_nudge(session, wrapping_up=True)
     assert nudge["ask_how_heard"] is True
     assert nudge["say_next"] == HOW_HEARD_QUESTION
     saved = execute_tool(
         "save_caller_details",
-        {"reason": "A Saturday birthday in the Arena", "event_or_interest_type": "birthday"},
+        {"reason": "A Saturday birthday in the Arena", "event_or_interest_type": "birthday", "caller_name": "Jamie"},
         session=session,
         settings=None,  # type: ignore[arg-type]
         calendar=None,  # type: ignore[arg-type]
         known_numbers=frozenset(),
     )
-    assert saved["ask_how_heard"] is True
-    assert saved["say_next"] == HOW_HEARD_QUESTION
+    assert saved.get("ask_how_heard") is not True
+    finished = execute_tool(
+        "finish_call",
+        {
+            "category": "lead",
+            "summary": "Saturday birthday in the Arena",
+            "callback_needed": False,
+            "caller_name": "Jamie",
+        },
+        session=session,
+        settings=None,  # type: ignore[arg-type]
+        calendar=None,  # type: ignore[arg-type]
+        known_numbers=frozenset(),
+    )
+    assert finished["ask_how_heard"] is True
+    assert finished["say_next"] == HOW_HEARD_QUESTION
 
 
 def test_urgent_calls_and_a_shrug_do_not_hold_the_conversation() -> None:
@@ -76,8 +93,14 @@ def test_urgent_calls_and_a_shrug_do_not_hold_the_conversation() -> None:
     assert should_ask_how_heard(cold) is False
     security = _session(reason="Security problem at the front door")
     assert should_ask_how_heard(security) is False
-    spanish = _session(reason="Quiero reservar la Arena", notes="Hola, necesito una fiesta")
-    assert how_heard_nudge(spanish)["say_next"] == HOW_HEARD_QUESTION_ES
+    spanish = _session(
+        reason="Quiero reservar la Arena",
+        notes="Hola, necesito una fiesta",
+        caller_name="Lucia",
+        category="lead",
+        business_line="event",
+    )
+    assert how_heard_nudge(spanish, wrapping_up=True)["say_next"] == HOW_HEARD_QUESTION_ES
 
 
 def test_categories_follow_the_callers_words() -> None:

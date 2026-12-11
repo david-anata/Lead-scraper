@@ -97,7 +97,7 @@ def _attr(value: str) -> str:
     return escape(value, {'"': "&quot;"})
 
 
-def caller_hold_twiml(*, http_base: str, call_sid: str) -> str:
+def caller_hold_twiml(*, http_base: str, call_sid: str, intro: str = "Please hold.") -> str:
     """Park the caller in a conference with hold music instead of ringback.
 
     The conference does not start until the on-call phone presses 1 and joins.
@@ -108,7 +108,7 @@ def caller_hold_twiml(*, http_base: str, call_sid: str) -> str:
     wait = _attr(HOLD_MUSIC_URL)
     name = _attr(conference_name(call_sid))
     return xml_response(
-        say("Please hold."),
+        say(intro),
         (
             f'<Dial action="{action}" method="POST">'
             f'<Conference waitUrl="{wait}" waitMethod="GET" '
@@ -161,21 +161,6 @@ AI_FALLBACK_VOICEMAIL = (
     "Sorry, David couldn't pick up just now. "
     "Please leave your name and number after the tone, and he will call you back."
 )
-
-
-def ai_fallback_dial_twiml(*, http_base: str, call_sid: str, forward_to: str) -> str:
-    """Ring David's existing transfer number. The action URL handles no-answer."""
-
-    action = _attr(f"{http_base}/voice/ai-fallback?parent={quote_path(call_sid)}")
-    number = escape(forward_to)
-    return xml_response(
-        say(AI_FALLBACK_HOLD),
-        (
-            f'<Dial timeout="20" action="{action}" method="POST">'
-            f"<Number>{number}</Number>"
-            "</Dial>"
-        ),
-    )
 
 
 def ai_fallback_record_twiml(*, http_base: str, call_sid: str) -> str:

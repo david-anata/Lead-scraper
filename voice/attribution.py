@@ -11,7 +11,12 @@ from __future__ import annotations
 
 import re
 
-from voice.screening import looks_like_emergency, looks_like_solicitation
+from voice.screening import (
+    looks_like_emergency,
+    looks_like_person_request,
+    looks_like_routine_dropoff,
+    looks_like_solicitation,
+)
 from voice.session import CallSession
 
 HOW_HEARD_QUESTION = "By the way, how'd you hear about us?"
@@ -261,16 +266,56 @@ def dialed_line_source(session: CallSession) -> str:
     return (session.line.source or "").strip() or (session.line.id or "").strip()
 
 
+_NAME_INTRO = re.compile(
+    r"^(i'm|im|i am|my name is|this is|it's|its|name is|i was)\b",
+    re.IGNORECASE,
+)
+_JUNK_WORDS = frozenset({"sorry", "um", "uh", "hmm", "huh"})
+_DANGLING = frozenset({"go", "call", "to", "and", "a", "about", "for", "the"})
+_NEW_LEAD_LINES = frozenset({"event", "workspace", "agency", "fulfillment", "software"})
+
+
+def is_junk_heard_answer(raw: str) -> bool:
+    """True for fragments that are not a source. Shrugs and real sources are kept.
+
+    "I'm Haley." and "I'm call, sorry, go" were saved from Haley's test calls.
+    A shrug such as "I don't know" is not junk. "the radio" is a real other source.
+    """
+
+    original = raw or ""
+    text = _clean(original)
+    if not text:
+        return True
+    if any(phrase in text for phrase in _SHRUGS):
+        return False
+    if _match(text, _SOURCE_PATTERNS) != "other":
+        return False
+    if text in _NON_ANSWERS or "?" in original:
+        return True
+    if _NAME_INTRO.match(text):
+        return True
+    words = text.split()
+    if any(word in _JUNK_WORDS for word in words):
+        return True
+    if words and words[-1] in _DANGLING:
+        return True
+    if len(words) < 2:
+        return True
+    if words[0] in {"i", "im"} and len(words) < 4:
+        return True
+    return False
+
+
 def normalize_heard_about(raw: str) -> str:
     """Map the caller's words to one source category. Empty or a shrug is unknown."""
 
     text = _clean(raw)
-    if not text:
+    if not text or is_junk_heard_answer(raw):
         return "unknown"
     for phrase in sorted(_SHRUGS, key=len, reverse=True):
         text = text.replace(phrase, " ")
     text = _clean(text)
-    if not text or text in _NON_ANSWERS:
+    if not text or text in _NON_ANSWERS or is_junk_heard_answer(text):
         return "unknown"
     return _match(text, _SOURCE_PATTERNS)
 
@@ -330,18 +375,32 @@ def _is_done_line(text: str) -> bool:
     return False
 
 
-def should_ask_how_heard(session: CallSession) -> bool:
-    """True only after we know why they called, and never on an urgent or indexed call."""
+def should_ask_how_heard(session: CallSession, *, wrapping_up: bool = False) -> bool:
+    """True only at the end of a solved new-lead call.
 
+    The dialed tracking number already records where the call came from.
+    The question is not asked before their name, before the need is handled,
+    during a transfer, when they ask for a person, or for a delivery or tenant.
+    """
+
+    if not wrapping_up or session.heard_about_prompted:
+        return False
     if caller_is_done(session):
         return False
     if (session.heard_about_raw or "").strip():
         return False
     if answer_after_question(session.transcript()) is not None:
         return False
+    if not (session.caller_name or session.known_caller_name).strip():
+        return False
     if (session.known_caller_category or "").strip().casefold() in SKIP_KNOWN_CATEGORIES:
         return False
-    if session.category in {"spam", "urgent", "vendor"}:
+    if session.category in {"spam", "urgent", "vendor", "tenant"}:
+        return False
+    if session.asked_for_david or session.transfer_requested or session.transfer_started:
+        return False
+    new_lead = session.category == "lead" or session.business_line in _NEW_LEAD_LINES
+    if not new_lead:
         return False
     blob = " ".join(
         (
@@ -351,6 +410,10 @@ def should_ask_how_heard(session: CallSession) -> bool:
             session.transcript(),
         )
     )
+    if looks_like_person_request(blob):
+        return False
+    if looks_like_routine_dropoff(blob):
+        return False
     if looks_like_emergency(blob) or _urgent_extra(blob):
         return False
     if looks_like_solicitation(blob):
@@ -358,10 +421,10 @@ def should_ask_how_heard(session: CallSession) -> bool:
     return _knows_why(session)
 
 
-def how_heard_nudge(session: CallSession) -> dict[str, object]:
-    """Tool hint. The model asks this once, then continues."""
+def how_heard_nudge(session: CallSession, *, wrapping_up: bool = False) -> dict[str, object]:
+    """Tool hint. Asked once, at the end of a solved new lead."""
 
-    if not should_ask_how_heard(session):
+    if not should_ask_how_heard(session, wrapping_up=wrapping_up):
         return {"ask_how_heard": False}
     blob = " ".join((session.transcript(), session.notes, session.reason))
     question = HOW_HEARD_QUESTION_ES if prefers_spanish(blob) else HOW_HEARD_QUESTION
@@ -369,8 +432,9 @@ def how_heard_nudge(session: CallSession) -> dict[str, object]:
         "ask_how_heard": True,
         "say_next": question,
         "instruction": (
-            "Ask that once, in that sentence, then continue. "
-            "If they don't know or skip it, move on and do not ask again."
+            "This is the last question, only because the new-lead call is solved. "
+            "Ask that once, in that sentence. If they don't know, skip it, or the answer "
+            "is not where they heard about us, do not save it. Then say goodbye. Do not ask again."
         ),
     }
 
@@ -407,11 +471,11 @@ def resolve_heard_about(session: CallSession) -> tuple[str, str]:
     asked = answer_after_question(session.transcript())
     if asked is not None:
         cleaned = " ".join(asked.split())
-        if not cleaned:
+        if not cleaned or is_junk_heard_answer(cleaned):
             return "", "unknown"
         return cleaned[:500], normalize_heard_about(cleaned)
     tool_raw = " ".join((session.heard_about_raw or "").split())
-    if tool_raw:
+    if tool_raw and not is_junk_heard_answer(tool_raw):
         return tool_raw[:500], normalize_heard_about(tool_raw)
     volunteered = volunteered_source(session.transcript())
     if volunteered:

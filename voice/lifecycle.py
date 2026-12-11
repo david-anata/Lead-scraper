@@ -16,7 +16,7 @@ from urllib.parse import quote
 
 from voice.alert_summary import alert_detail
 from voice.leads import SupabaseStore, ensure_call_summary
-from voice.notify import TwilioRest, call_summary_text, should_text_about_call
+from voice.notify import TwilioRest, call_summary_text, should_send_call_summary
 from voice.session import CallSession
 from voice.settings import Settings
 
@@ -111,7 +111,7 @@ async def finalize_call(
         await asyncio.to_thread(store.save_call, session, sms_notified=session.sms_notified)
         if (
             not session.fallback_sms_queued
-            and should_text_about_call(session.category)
+            and should_send_call_summary(session)
             and settings.notify_sms_number
         ):
             callback = _status_callback(settings, session.call_sid)

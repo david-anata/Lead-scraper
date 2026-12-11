@@ -24,6 +24,20 @@ SOLICITATION_PHRASES = (
     "merchant services",
     "credit card processing",
     "business loan",
+    "merchant cash advance",
+    "cash advance",
+    "working capital",
+    "capital offer",
+    "funding offer",
+    "business funding",
+    "business capital",
+    "loan offer",
+    "unsecured loan",
+    "unsecured funding",
+    "revenue based financing",
+    "revenue-based financing",
+    "we can fund",
+    "fund your business",
     "we help businesses",
     "google listing",
     "google business profile",
@@ -120,7 +134,6 @@ EMERGENCY_PHRASES = (
     "can't get in",
     "cannot get in",
     "no access",
-    "door code",
     "medical",
     "ambulance",
     "no power",
@@ -202,6 +215,8 @@ def is_agency_lead(category: str, business_line: str) -> bool:
 
 def looks_like_solicitation(text: str, *, agency_lead: bool = False) -> bool:
     haystack = f" {text.casefold()} "
+    if _MCA.search(haystack):
+        return True
     phrases = (
         (phrase for phrase in SOLICITATION_PHRASES if phrase not in AGENCY_SHARED_PHRASES)
         if agency_lead
@@ -223,6 +238,83 @@ def looks_like_handoff(text: str) -> bool:
 def looks_like_emergency(text: str) -> bool:
     haystack = f" {text.casefold()} "
     return any(phrase in haystack for phrase in EMERGENCY_PHRASES)
+
+
+# Carriers and tenant drop-offs are handled on this line. A driver who is
+# stuck is a message, not a ring. Safety words still ring even if a package
+# is also mentioned.
+DROPOFF_PHRASES = (
+    "ups",
+    "fedex",
+    "fed ex",
+    "usps",
+    "dhl",
+    "amazon driver",
+    "package",
+    "packages",
+    "drop off",
+    "drop-off",
+    "dropping off",
+    "delivery driver",
+    "delivery",
+    "deliveries",
+    "courier",
+    "freight",
+    "pallet",
+    "ltl",
+    "everly",
+    "mail room",
+)
+
+_DROPOFF_SAFETY = (
+    "fire",
+    "flood",
+    "flooding",
+    "gas leak",
+    "smell gas",
+    "alarm",
+    "no heat",
+    "no ac",
+    "no a/c",
+    "no air",
+    "ambulance",
+    "smoke",
+    "break-in",
+    "break in",
+    "broken into",
+    "intruder",
+    "medical",
+)
+
+LANDLORD_PHRASES = (
+    "fondell",
+    "boulder ranch",
+    "mckay law",
+    "mckay legal",
+    "this is mckay",
+    "i'm mckay",
+    "i am mckay",
+    "from mckay",
+)
+
+_MCA = re.compile(r"\bmca\b", re.IGNORECASE)
+
+
+def looks_like_routine_dropoff(text: str) -> bool:
+    """UPS, FedEx, a tenant drop-off, and the rest. Not a live transfer."""
+
+    folded = (text or "").casefold()
+    if "package deal" in folded or "wedding package" in folded:
+        return False
+    haystack = f" {folded} "
+    if not any(phrase in haystack for phrase in DROPOFF_PHRASES):
+        return False
+    return not any(phrase in haystack for phrase in _DROPOFF_SAFETY)
+
+
+def looks_like_landlord_legal(text: str) -> bool:
+    haystack = f" {(text or '').casefold()} "
+    return any(phrase in haystack for phrase in LANDLORD_PHRASES)
 
 
 def has_sales_substance(screen: ScreenInput) -> bool:
@@ -305,6 +397,22 @@ def decide(screen: ScreenInput) -> ScreenDecision:
         )
 
     emergency = screen.is_building_emergency or category == "urgent" or looks_like_emergency(text)
+    dropoff = looks_like_routine_dropoff(text)
+    # A stuck driver is not a lockout. Safety words (fire, flood, alarm) still ring.
+    if dropoff:
+        return ScreenDecision(
+            allow_transfer=False,
+            category="tenant" if screen.is_current_tenant or category == "tenant" else "other",
+            action="message",
+            speak=(
+                "Do not transfer. This is a carrier, package, or drop-off. "
+                "Tenant mail and packages go to the mail room. Loading is the side door. "
+                "There are no loading docks and no elevators. Amazon delivery drivers go to the warehouse. "
+                "Never give a door code. Never say the front desk has someone there. "
+                "If they need something specific or they are stuck, take their name, carrier or company, "
+                "recipient or tenant, and callback number, read the number back, and call finish_call."
+            ),
+        )
     if emergency and (screen.is_building_emergency or looks_like_emergency(text) or category == "urgent"):
         # A bare "urgent" category still has to look like a building, security,
         # access, or safety problem, or be explicitly flagged by the model as one.
@@ -313,20 +421,8 @@ def decide(screen: ScreenInput) -> ScreenDecision:
         if real_emergency or tenant_urgent:
             return _approved("urgent" if not screen.is_current_tenant else "tenant")
 
-    # Asking for a person, David, a contract, or a price exception is a transfer.
-    # Solicitors are already refused above, so "talk to David about SEO" stays blocked.
-    if screen.caller_asked_for_person or looks_like_person_request(text) or looks_like_handoff(text):
-        logged = category if category in {"lead", "tenant", "other", "urgent"} else "other"
-        asked_david = "david" in text and (
-            screen.caller_asked_for_person or looks_like_person_request(text)
-        )
-        return _approved(logged, asked_for_david=asked_david)
-
-    number = _normalize_known(screen.caller_number)
-    known = screen.is_known_customer or (bool(number) and number in screen.known_numbers)
-    if known and screen.wants_live_person:
-        logged = "tenant" if screen.is_current_tenant else "other"
-        return _approved(logged)
+    if looks_like_landlord_legal(text) or screen.known_category == "landlord_legal":
+        return _approved("other", asked_for_david=True)
 
     if (
         category == "lead"
@@ -334,7 +430,28 @@ def decide(screen: ScreenInput) -> ScreenDecision:
         and screen.qualified_opportunity
         and has_sales_substance(screen)
     ):
-        return _approved("lead")
+        return _approved("lead", asked_for_david=bool(screen.caller_asked_for_person))
+
+    number = _normalize_known(screen.caller_number)
+    known = screen.is_known_customer or (bool(number) and number in screen.known_numbers)
+    if known and screen.wants_live_person:
+        logged = "tenant" if screen.is_current_tenant else "other"
+        return _approved(logged)
+
+    # Asking for a person is not enough. Answer and take a name and number.
+    if screen.caller_asked_for_person or looks_like_person_request(text) or looks_like_handoff(text):
+        logged = category if category in {"lead", "tenant", "other", "urgent"} else "other"
+        return ScreenDecision(
+            allow_transfer=False,
+            category=logged,
+            action="message",
+            speak=(
+                "Do not transfer. Answer what you can from the knowledge, then take their name "
+                "and a callback number, read the number back, and call finish_call. "
+                "Ring David only for a true emergency, a VIP or family member, a landlord or "
+                "legal caller, or a hot lead who needs him right now."
+            ),
+        )
 
     if category == "tenant" and screen.is_current_tenant and looks_like_emergency(text):
         return _approved("tenant")
@@ -344,8 +461,8 @@ def decide(screen: ScreenInput) -> ScreenDecision:
         category=category,
         action="message",
         speak=(
-            "Do not transfer. Take a message with their name, number, and what they need. "
-            "Say the team will follow up. Then call finish_call."
+            "Do not transfer. Answer what you can, then take a message with their name, number, "
+            "and what they need. Say the team will follow up. Then call finish_call."
         ),
     )
 

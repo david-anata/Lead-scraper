@@ -78,22 +78,33 @@ def test_a_tenant_is_announced_without_asking_who_they_are() -> None:
 
 
 def test_transfer_waits_for_the_three_facts_unless_they_refuse() -> None:
-    waiting = _session()
-    held = _transfer(waiting)
+    routine = _session()
+    declined = _transfer(routine)
+    assert declined["transfer"] == "declined"
+    assert routine.transfer_requested is False
+
+    named = _session(caller_name="Jane Smith")
+    held = _transfer(named, qualified_opportunity=True, event_or_interest_type="party")
     assert held["transfer"] == "hold"
-    assert held["missing"] == ["name", "affiliation"]
-    assert waiting.transfer_requested is False
+    assert held["missing"] == ["affiliation"]
+    assert named.transfer_requested is False
 
     ready = _session(caller_name="Jane Smith", company="Acme Events")
-    approved = _transfer(ready)
+    approved = _transfer(ready, qualified_opportunity=True, event_or_interest_type="party")
     assert approved["transfer"] == "approved"
     assert ready.transfer_requested is True
 
-    refused = _session()
-    anyway = _transfer(refused, caller_refused_details=True, reason="They would not say")
+    refused = _session(caller_name="Jane Smith")
+    anyway = _transfer(
+        refused,
+        caller_refused_details=True,
+        qualified_opportunity=True,
+        event_or_interest_type="party",
+        reason="They would not say who they are with",
+    )
     assert anyway["transfer"] == "approved"
     assert refused.transfer_requested is True
-    assert transfer_announcement(refused).startswith("Call from Someone, personal, about")
+    assert transfer_announcement(refused).startswith("Call from Jane Smith")
 
 
 def test_a_known_caller_is_only_missing_the_reason() -> None:
