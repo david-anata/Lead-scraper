@@ -40,7 +40,7 @@ from voice.notify import TwilioRest, sms_attention_text, sms_forward_text
 from voice.security import public_request_url, valid_signature, valid_stream_token
 from voice.session import CallSession, SessionStore
 from voice.settings import Settings
-from voice.sms_conversation import SmsThreadStore, handle_inbound_sms
+from voice.sms_conversation import SmsThreadStore, handle_inbound_sms, is_sms_reaction
 from voice.sms_reply import classify_sms
 from voice.xai_status import xai_ok
 from voice.twiml import (
@@ -363,6 +363,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         form, ok = await _signed_form(request)
         if not ok:
             return Response(status_code=403)
+        if is_sms_reaction(form.get("Body", "")):
+            logger.info("Ignored an SMS reaction")
+            return Response(sms_twiml(""), media_type=XML)
         if request.app.state.settings.sms_autoreply:
             return await _sms_conversation(request, form)
         return await _sms_log_and_forward(request, form)
