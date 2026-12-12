@@ -8,6 +8,12 @@ threads stay on the call log, matching a voice lead for that line.
 
 Replies are plain sentences. Prices are only the published ones. David's
 alert is decided here and sent once by the webhook, not on every text.
+
+Tapbacks are not messages: they are dropped before a thread is touched.
+A building, venue, or event-operations text (Wi-Fi, projector, doors,
+parking, a suite) is logged for the building team and answered once.
+The shared receptionist line does not assume marketing, fulfillment, or
+software. That question is asked at most once, then one handoff, then silence.
 """
 
 from __future__ import annotations
@@ -30,7 +36,7 @@ from voice.knowledge import (
 )
 from voice.sms_reply import mentions_past_midnight
 from voice.known_callers import apply_known_caller, first_name, looks_like_tenant_urgent
-from voice.lines import LineContext, normalize_phone, resolve_line
+from voice.lines import MAIN_LINE_IDS, LineContext, normalize_phone, resolve_line
 from voice.screening import (
     looks_like_emergency,
     looks_like_person_request,
@@ -73,6 +79,62 @@ _LEGAL_CLAIMS = (
     "mckay law",
     "mckay legal",
 )
+
+# Spaces iMessage inserts around a tapback emoji. They are not part of the word.
+_INVISIBLE_SPACE = re.compile(
+    "[\u200b\u200c\u200d\u2060\ufeff\u180e\u200a\u2009\u2008\u2007\u2006"
+    "\u2005\u2004\u2003\u2002\u2001\u2000\u202f\u00a0\u2063\u200e\u200f\ufe0e\ufe0f]"
+)
+_REACTION_QUOTE = r"[\"“”«»„‟']"
+_REACTION_WORD = re.compile(
+    rf"^(?:liked|loved|disliked|emphasized|questioned|laughed at)\s+"
+    rf"(?:{_REACTION_QUOTE}|an?\s+(?:image|photo|picture|video|message|sticker|"
+    rf"attachment|file|audio|voice message|contact|movie)\b)",
+    re.I,
+)
+_REACTION_REACTED = re.compile(
+    rf"^reacted\b.{{0,80}}?\bto\s+{_REACTION_QUOTE}",
+    re.I | re.S,
+)
+_REACTION_REMOVED = re.compile(
+    rf"^removed\s+(?:a|an)\s+\S+(?:\s+\S+){{0,5}}\s+from\s+{_REACTION_QUOTE}",
+    re.I,
+)
+_EMOJI_TO_QUOTE = re.compile(
+    rf"^(.+?)\s+to\s+{_REACTION_QUOTE}",
+    re.I | re.S,
+)
+# Venue operations. Arena rental and "rent" stay on the event path; these do not.
+_VENUE_OPS = re.compile(
+    r"\b(?:wi[\s-]?fi|wireless|internet|projectors?|projection|a/v|av|"
+    r"audio[\s-]?visual|audiovisual|microphones?|"
+    r"doors?|door\s*codes?|key\s*codes?|fobs?|access|"
+    r"parking|\bpark\b|maintenance|repairs?|leaks?|leaking|hvac|thermostat|"
+    r"no heat|no a/?c|air conditioning|"
+    r"locked(?:\s+out)?|lockout)\b",
+    re.I,
+)
+_VENUE_PLACE = re.compile(r"\b(?:buildings?|suites?)\b", re.I)
+_EVENT_BOOKING = re.compile(
+    r"\b(?:rent(?:al|ing)?|book(?:ing)?|reserve|reservation|wedding|"
+    r"quinceañera|quinceanera|birthday|guests?|conference|workshop|party|tour)\b",
+    re.I,
+)
+# Stronger than a passing "guest" or "event". Used to leave a venue thread.
+_CLEAR_BOOKING = re.compile(
+    r"\b(?:rent(?:al|ing)?|book(?:ing)?|reserve|reservation|wedding|"
+    r"quinceañera|quinceanera|birthday|conference|workshop|party|tour)\b",
+    re.I,
+)
+_AGENCY_TOPIC = re.compile(
+    r"\b(?:marketing|fulfillment|fba|3pl|shopify|tiktok|ppc|software|"
+    r"anata intelligence|amazon ads?)\b",
+    re.I,
+)
+_INTERNET_MARKETING = re.compile(r"\b(?:internet|online|digital)\s+marketing\b", re.I)
+BUILDING_ACK = "Thanks. The building team has your message and will follow up."
+BUILDING_ACK_ES = "Gracias. El equipo del edificio tiene su mensaje y dará seguimiento."
+HANDOFF_ACK = "Thanks. I'll pass this along to the team."
 
 _MONTHS = {
     "january": 1,
@@ -231,6 +293,58 @@ class SmsThreadStore:
             self._items[key] = session
 
 
+def is_sms_reaction(body: str) -> bool:
+    """True for an iMessage or Android tapback, which is not a new message.
+
+    Covers Liked/Loved/Laughed at/Emphasized/Disliked/Questioned “…”,
+    Reacted … to “…”, Removed a like from “…”, and “👍 to “…”” with the
+    zero-width and hair spaces phones insert around the emoji.
+    """
+
+    cleaned = _INVISIBLE_SPACE.sub(" ", body or "")
+    cleaned = " ".join(cleaned.split())
+    if not cleaned:
+        return False
+    if _REACTION_WORD.match(cleaned) or _REACTION_REACTED.match(cleaned) or _REACTION_REMOVED.match(cleaned):
+        return True
+    match = _EMOJI_TO_QUOTE.match(cleaned)
+    return bool(match and _emoji_prefix(match.group(1)))
+
+
+def _emoji_prefix(prefix: str) -> bool:
+    """True when the text before “to” is only an emoji, not a word."""
+
+    compact = "".join(character for character in prefix if not character.isspace())
+    if not compact or len(compact) > 24:
+        return False
+    if any(character.isalpha() or character.isdigit() for character in compact):
+        return False
+    return any(ord(character) > 127 for character in compact)
+
+
+def _is_building_operations(text: str) -> bool:
+    """Wi-Fi, projector, doors, parking, a suite, and the rest of a venue text.
+
+    A clear Arena booking stays on the event path. Internet marketing stays
+    on the anata Inc. path. A follow-up like “wifi” is included.
+    """
+
+    raw = text or ""
+    if _INTERNET_MARKETING.search(raw):
+        return False
+    if _VENUE_OPS.search(raw):
+        if _AGENCY_TOPIC.search(raw) and not re.search(
+            r"\b(?:wi[\s-]?fi|internet|projectors?|doors?|parking|maintenance|buildings?|suites?)\b",
+            raw,
+            re.I,
+        ):
+            return False
+        return True
+    if _VENUE_PLACE.search(raw) and not _EVENT_BOOKING.search(raw):
+        return True
+    return False
+
+
 def handle_inbound_sms(
     *,
     settings: Settings,
@@ -254,6 +368,10 @@ def handle_inbound_sms(
         return outcome
     if not sender_id or not text:
         _log_ignored(store, message_sid, sender, recipient, text or "(empty)", "Ignored an unusable text")
+        return outcome
+    if is_sms_reaction(text):
+        # A tapback is not a reply and must not become the latest SMS row.
+        logger.info("Ignored an SMS reaction from %s", sender_id)
         return outcome
 
     key = f"{sender_id}|{recipient_id}"
@@ -361,6 +479,14 @@ def _turn(session: CallSession, store: Any, text: str, moment: datetime) -> None
             "Sure. I'll have David get back to you.",
         )
         return
+    if state.get("mode") == "building":
+        _handle_building(session, state, text)
+        return
+    if (state.get("clarification_closed") or state.get("general_closed")) and not _reopens_intake(text):
+        _remember_quiet(session, state, text)
+        return
+    state["clarification_closed"] = False
+    state["general_closed"] = False
 
     if not state.get("mode"):
         state["mode"] = "either"
@@ -373,6 +499,11 @@ def _turn(session: CallSession, store: Any, text: str, moment: datetime) -> None
         if chosen:
             state["mode"] = chosen
         else:
+            asks = int(state.get("which_asks") or 0)
+            if asks >= 1:
+                _close_clarification(session, state, text)
+                return
+            state["which_asks"] = asks + 1
             state["pending_reply"] = _with_opt_out(
                 state,
                 _join_reply(session, state, "Are you asking about the building and Arena, or anata Inc.?"),
@@ -388,6 +519,12 @@ def _turn(session: CallSession, store: Any, text: str, moment: datetime) -> None
             _handle_general(session, state, text)
             return
         state["type_asks"] = asks + 1
+    if question == "need":
+        asks = int(state.get("need_asks") or 0)
+        if asks >= 1:
+            _close_clarification(session, state, text)
+            return
+        state["need_asks"] = asks + 1
     if question is None:
         _complete(session, state)
         return
@@ -459,9 +596,85 @@ def _handle_marketplace(session: CallSession, state: dict[str, Any], text: str) 
     _notify_once(session, state)
 
 
+def _handle_building(session: CallSession, state: dict[str, Any], text: str) -> None:
+    """One acknowledgment for a venue question, then silence on follow-ups."""
+
+    if session.business_line in {"agency", "fulfillment", "software"}:
+        session.business_line = ""
+    if session.event_or_interest_type in {"agency", "fulfillment", "software"}:
+        session.event_or_interest_type = ""
+    if session.category in {"", "lead"}:
+        session.category = "other"
+    session.action = "message"
+    session.callback_needed = True
+    clipped = _clip(text, 240)
+    if not session.reason:
+        session.reason = clipped
+    if state.get("building_answered"):
+        _remember_quiet(session, state, text)
+        return
+    if clipped:
+        if session.summary and clipped not in session.summary:
+            session.notes = merge_notes(session.notes, session.summary)
+        session.summary = f"Building: {clipped}"
+    elif not session.summary:
+        session.summary = "Building message"
+    state["building_answered"] = True
+    state["mode"] = "building"
+    ack = BUILDING_ACK_ES if state.get("spanish") else BUILDING_ACK
+    state["pending_reply"] = _with_opt_out(state, ack)
+    _notify_once(session, state)
+
+
+def _close_clarification(session: CallSession, state: dict[str, Any], text: str) -> None:
+    """Record an unclear text, send one handoff, and do not ask again."""
+
+    state["clarification_closed"] = True
+    if session.category == "lead" and not state.get("complete"):
+        session.category = "other"
+    session.action = "message"
+    session.callback_needed = True
+    clipped = _clip(text, 240)
+    if state.get("handoff_sent"):
+        _remember_quiet(session, state, text)
+        return
+    if not session.summary:
+        session.summary = session.reason or clipped or "Texted Anata"
+    if clipped and clipped.casefold() not in session.summary.casefold():
+        session.notes = merge_notes(session.notes, clipped)
+    state["handoff_sent"] = True
+    state["pending_reply"] = _with_opt_out(state, HANDOFF_ACK)
+    _notify_once(session, state)
+
+
+def _remember_quiet(session: CallSession, state: dict[str, Any], text: str) -> None:
+    """Keep a later text on the thread without sending another reply."""
+
+    state["pending_reply"] = ""
+    clipped = _clip(text, 240)
+    if not clipped:
+        return
+    if clipped in (session.summary or "") or clipped in (session.notes or ""):
+        return
+    session.notes = merge_notes(session.notes, clipped)
+
+
+def _reopens_intake(text: str) -> bool:
+    """A real booking or service choice can leave a closed clarification."""
+
+    if _is_building_operations(text):
+        return False
+    if _service_line(text):
+        return True
+    return _content_mode(text) in {"event", "agency", "workspace", "delivery", "marketplace"}
+
+
 def _handle_general(session: CallSession, state: dict[str, Any], text: str) -> None:
     """A building or other question that is not an event booking."""
 
+    if state.get("general_closed"):
+        _remember_quiet(session, state, text)
+        return
     aside = _aside(text, state, session)
     if session.category in {"", "other"}:
         session.category = "other"
@@ -476,6 +689,7 @@ def _handle_general(session: CallSession, state: dict[str, Any], text: str) -> N
         state["pending_reply"] = _with_opt_out(state, _join_reply(session, state, body, text))
         return
     closing = aside or "Thanks. I'll pass that along. This text doesn't reserve anything."
+    state["general_closed"] = True
     state["pending_reply"] = _with_opt_out(state, closing)
     _notify_once(session, state)
 
@@ -1081,11 +1295,13 @@ def _latest(store: Any, sender: str) -> dict[str, Any] | None:
 
 
 def intake_mode(line: LineContext) -> str:
-    """event, agency, or either. Building and event lines collect an Arena lead."""
+    """event, agency, or either. Building and event lines collect an Arena lead.
+
+    The shared receptionist number is rewritten to id ``main``. Its tracking
+    source must not force a venue text into marketing, fulfillment, or software.
+    """
 
     ident = " ".join((line.id, line.source, line.label)).casefold()
-    if line.id in {"agency", "fulfillment", "software"} or "track_inc" in ident or "anatainc" in ident:
-        return "agency"
     building = (
         "event",
         "arena",
@@ -1099,6 +1315,12 @@ def intake_mode(line: LineContext) -> str:
         "listing",
         "anata_services",
     )
+    if line.id in MAIN_LINE_IDS:
+        if any(token in ident for token in building):
+            return "event"
+        return "either"
+    if line.id in {"agency", "fulfillment", "software"} or "track_inc" in ident or "anatainc" in ident:
+        return "agency"
     if line.id in {"front_desk", "anata_services"} or any(token in ident for token in building):
         return "event"
     return "either"
@@ -1107,19 +1329,35 @@ def intake_mode(line: LineContext) -> str:
 def _mode_for(session: CallSession, text: str) -> str:
     content = _content_mode(text)
     current = str(session.sms_state.get("mode") or "")
+    building = _is_building_operations(text)
     if content == "event" and current == "delivery" and not looks_like_routine_dropoff(text):
         return "event"
     if content in {"delivery", "marketplace"}:
         return content
     if current == "delivery":
         return "delivery"
+    if building and current not in {"delivery", "event"}:
+        return "building"
+    if current == "building":
+        # A follow-up on a venue thread stays there. "guest" alone is not a new booking.
+        if not building and content == "workspace" and _CLEAR_BOOKING.search(text):
+            return "workspace"
+        if not building and content == "event" and _CLEAR_BOOKING.search(text):
+            return "event"
+        if not building and content in {"agency", "delivery", "marketplace"}:
+            return content
+        return "building"
     if current in {"event", "agency", "workspace", "delivery", "marketplace"}:
         if current == "event" and not session.event_or_interest_type and content not in {"", "event"}:
             return content
         return current
     line_mode = intake_mode(session.line)
     if line_mode == "agency":
-        return "workspace" if content == "workspace" else "agency" if content != "event" else "event"
+        if content == "workspace":
+            return "workspace"
+        if content == "event":
+            return "event"
+        return "agency"
     if line_mode == "event":
         if content == "agency":
             return "agency"
@@ -1144,7 +1382,10 @@ def _content_mode(text: str) -> str:
     if any(word in folded for word in ("office", "warehouse", "cowork", "a desk", "private office", "tour")):
         if not any(word in folded for word in ("wedding", "party", "arena", "guests")):
             return "workspace"
-    if any(word in folded for word in ("amazon", "fulfillment", "fba", "shopify", "tiktok", "3pl", "software", "anata intelligence", "ppc")):
+    if re.search(r"\bmarketing\b", folded) or any(
+        word in folded
+        for word in ("amazon", "fulfillment", "fba", "shopify", "tiktok", "3pl", "software", "anata intelligence", "ppc")
+    ):
         return "agency"
     if any(
         word in folded

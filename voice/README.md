@@ -62,7 +62,14 @@ websocket for the whole conversation.
    directly and is not asked what kind of event it is. An anatainc.com line asks for the
    service, brand, where they sell, a revenue range, timing, name, and email.
    A time after a tour offer, such as "1pm works great", stays on that thread
-   and is saved as the tour time.
+   and is saved as the tour time. A tapback or reaction (Liked “…”, Laughed at
+   “…”, Reacted … to “…”, or an emoji such as 👍 to “…”, including zero-width
+   and hair spaces) is ignored: no reply and no lead. A text about the building,
+   a suite, Wi-Fi, a projector, doors, parking, or maintenance is one note that
+   the building team will follow up, then silence, including follow-ups on that
+   thread. The shared receptionist number does not force those into marketing,
+   fulfillment, or software. An anata Inc. line may ask that question once; if
+   the sender does not choose, it sends one handoff and then stays quiet.
 3. Known tenants are greeted by name. A lockout, flood, no heat, or security
    problem texts David immediately. Clients, VIPs, family, and landlord or
    legal senders (including Fondell, Boulder Ranch, and McKay) do too. The
